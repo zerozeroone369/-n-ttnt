@@ -236,9 +236,23 @@ app.post('/api/auth/login', (req, res) => {
   res.json(session);
 });
 
-// Get current logged-in user profile
+// Get current logged-in user profile (always fetch latest role/profile fields from DB)
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  const freshUser = db.findOne('users', u => u.id === req.user.id);
+  if (!freshUser) {
+    return res.json({ user: req.user });
+  }
+  res.json({
+    user: {
+      id: freshUser.id,
+      email: freshUser.email,
+      name: freshUser.name,
+      phone: freshUser.phone || '',
+      address: freshUser.address || '',
+      city: freshUser.city || '',
+      role: freshUser.role
+    }
+  });
 });
 
 // Logout
@@ -263,6 +277,10 @@ app.put('/api/auth/profile', requireAuth, async (req, res) => {
     address: address !== undefined ? String(address).trim() : u.address,
     city: city !== undefined ? String(city).trim() : u.city
   }));
+
+  if (!updatedUser) {
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+  }
 
   db.logAudit(
     req.user.id,
@@ -608,10 +626,10 @@ app.post('/api/orders', async (req, res) => {
     });
   }
 
-  // 2. Tính phí vận chuyển ở Server
-  // Standard: 30.000đ (miễn phí nếu đơn >= 500.000đ), Express: 45.000đ
+  // 2. Tính phí vận chuyển ở Server (khớp STORE_INFO.freeshipThreshold = 450.000đ)
+  // Standard: 30.000đ (miễn phí nếu đơn >= 450.000đ), Express: 45.000đ
   const shippingMethod = orderData.shippingMethod === 'express' ? 'express' : 'standard';
-  const isFreeShip = calculatedSubtotal >= 500000;
+  const isFreeShip = calculatedSubtotal >= 450000;
   const calculatedShippingFee = shippingMethod === 'express' ? 45000 : (isFreeShip ? 0 : 30000);
 
   // 3. Kiểm tra và áp dụng mã giảm giá (Coupon/Voucher) trên Server
@@ -622,17 +640,24 @@ app.post('/api/orders', async (req, res) => {
   if (couponCode) {
     const coupon = db.findOne('coupons', c => c.code.toUpperCase() === String(couponCode).trim().toUpperCase() && c.isActive);
     if (coupon) {
-      const minOrder = Number(coupon.minOrder) || 0;
+      const minOrder = Number(coupon.minOrderValue ?? coupon.minOrder) || 0;
       if (calculatedSubtotal >= minOrder) {
-        if (coupon.type === 'percentage') {
-          calculatedDiscount = Math.round(calculatedSubtotal * (Number(coupon.discount) / 100));
+        const pct = Number(coupon.discountPercent) || 0;
+        const amt = Number(coupon.discountAmount) || 0;
+        if (pct > 0) {
+          calculatedDiscount = Math.round((calculatedSubtotal * pct) / 100);
+        } else if (amt > 0) {
+          calculatedDiscount = amt;
+        } else if (coupon.type === 'percentage' || coupon.type === 'percent') {
+          calculatedDiscount = Math.round(calculatedSubtotal * ((Number(coupon.discount ?? coupon.value) || 0) / 100));
         } else {
-          calculatedDiscount = Math.min(calculatedSubtotal, Number(coupon.discount) || 0);
+          calculatedDiscount = Number(coupon.discount ?? coupon.value) || 0;
         }
+        calculatedDiscount = Math.min(calculatedSubtotal, Math.max(0, calculatedDiscount));
         verifiedCoupon = {
           code: coupon.code,
-          type: coupon.type,
-          discount: coupon.discount,
+          discountPercent: pct,
+          discountAmount: amt,
           description: coupon.description || ''
         };
       }
