@@ -1,4 +1,4 @@
-import { INITIAL_PRODUCTS, INITIAL_ORDERS, INITIAL_COUPONS, STORE_INFO, INITIAL_CHAT_MESSAGES } from '../data/initialData.js';
+import { INITIAL_PRODUCTS, INITIAL_ORDERS, INITIAL_COUPONS, INITIAL_CHAT_MESSAGES } from '../data/initialData.js';
 
 const KEYS = {
   PRODUCTS: 'boutique_products_v3',
@@ -86,6 +86,31 @@ export const StorageService = {
   addOrder(order) {
     const orders = this.getOrders();
     const updated = [order, ...orders];
+    this.saveOrders(updated);
+    return updated;
+  },
+
+  cancelOrder(orderId, reason = 'Khách hàng hủy đơn') {
+    const orders = this.getOrders();
+    const updated = orders.map(o => {
+      if (o.id === orderId) {
+        return {
+          ...o,
+          orderStatus: 'cancelled',
+          cancelledAt: new Date().toISOString(),
+          cancelReason: reason,
+          timeline: [
+            ...(o.timeline || []),
+            {
+              status: 'cancelled',
+              time: new Date().toISOString(),
+              note: `Hủy đơn: ${reason}`
+            }
+          ]
+        };
+      }
+      return o;
+    });
     this.saveOrders(updated);
     return updated;
   },

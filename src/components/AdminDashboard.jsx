@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Package, ShoppingCart, DollarSign, AlertTriangle, Plus, Trash2, Edit, 
-  CheckCircle, XCircle, Search, Sparkles, RefreshCw, Key, ArrowLeft, Printer, Tag, History, Shield, Globe, Download, Loader2, CheckSquare, Square, Star, ChevronDown, ChevronUp, ExternalLink, Zap, Puzzle, Eye, EyeOff, Rocket
+  CheckCircle, XCircle, Search, Sparkles, RefreshCw, Key, ArrowLeft, Printer, Tag, History, Shield, Globe, Download, Loader2, CheckSquare, Square, Star, ChevronDown, ChevronUp, ExternalLink, Zap, Puzzle, Eye, EyeOff, Rocket, Users, UserCheck, Truck
 } from 'lucide-react';
 import { formatCurrency, AIChatEngine } from '../services/aiChatEngine';
 import { StorageService } from '../services/storage';
@@ -22,9 +22,22 @@ export default function AdminDashboard({
 }) {
   const isStaff = currentUser?.role === 'staff';
   const isOfflineDemo = Boolean(currentUser?.isOfflineDemo);
-  const [activeTab, setActiveTab] = useState('orders'); // orders, products, coupons, auditLogs, settings
+  const [activeTab, setActiveTab] = useState('orders'); // orders, products, coupons, auditLogs, settings, users, shopeeScraper
   const [auditLogs, setAuditLogs] = useState([]);
   const [orderFilter, setOrderFilter] = useState('all');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [shippingModalOrder, setShippingModalOrder] = useState(null);
+  const [shippingTrackingCode, setShippingTrackingCode] = useState('');
+  const [shippingCarrier, setShippingCarrier] = useState('GHTK - Giao Hàng Tiết Kiệm');
+  const [shippingNote, setShippingNote] = useState('');
+
+  // Users management state (Admin only)
+  const [usersList, setUsersList] = useState([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [userActionFeedback, setUserActionFeedback] = useState(null);
+
   const [productSearch, setProductSearch] = useState('');
   const [productStatusFilter, setProductStatusFilter] = useState('all'); // 'all' | 'active' | 'draft'
   const [draftPublishStock, setDraftPublishStock] = useState(10);
@@ -420,10 +433,16 @@ export default function AdminDashboard({
   const draftProductsCount = products.length - activeProductsCount;
   const lowStockCount = products.filter(p => !isProductDraft(p) && Number(p.stock) <= 15).length;
 
-  // Filtered Orders
+  // Filtered Orders (by status and search)
   const filteredOrders = orders.filter(o => {
-    if (orderFilter === 'all') return true;
-    return o.orderStatus === orderFilter;
+    if (orderFilter !== 'all' && o.orderStatus !== orderFilter) return false;
+    if (!orderSearch.trim()) return true;
+    const q = orderSearch.toLowerCase().trim();
+    const idMatch = String(o.id || '').toLowerCase().includes(q);
+    const nameMatch = String(o.customer?.name || '').toLowerCase().includes(q);
+    const phoneMatch = String(o.customer?.phone || '').includes(q);
+    const itemMatch = (o.items || []).some(it => String(it.name || '').toLowerCase().includes(q));
+    return idMatch || nameMatch || phoneMatch || itemMatch;
   });
 
   // Filtered Products
@@ -522,14 +541,58 @@ export default function AdminDashboard({
     if (activeTab === 'shopeeScraper') {
       initShopeeTab();
     }
+
+    if (activeTab === 'users' && !isStaff) {
+      loadUsersList();
+    }
   }, [activeTab]);
 
-  // Handle order status update with audit trail
-  const handleUpdateOrderStatus = async (orderId, newStatus) => {
+  // Load registered users (Admin only)
+  const loadUsersList = async () => {
+    if (isStaff || isOfflineDemo) return;
+    setUsersLoading(true);
+    try {
+      const data = await ApiClient.users.getAll();
+      if (isMountedRef.current && Array.isArray(data)) {
+        setUsersList(data);
+      }
+    } catch (err) {
+      console.warn('Fetch users error:', err);
+    } finally {
+      if (isMountedRef.current) setUsersLoading(false);
+    }
+  };
+
+  // Update user role
+  const handleUpdateUserRole = async (userId, newRole) => {
+    setUserActionFeedback(null);
+    if (userId === currentUser?.id) {
+      setUserActionFeedback({ ok: false, message: 'Bạn không thể tự thay đổi vai trò của chính mình để tránh mất quyền quản trị.' });
+      return;
+    }
+    try {
+      const updated = await ApiClient.users.updateRole(userId, newRole);
+      setUsersList(prev => prev.map(u => u.id === userId ? { ...u, role: updated.role } : u));
+      const roleName = updated.role === 'admin' ? 'Chủ Shop (Admin)' : updated.role === 'staff' ? 'Nhân Viên (Staff)' : 'Khách Hàng';
+      setUserActionFeedback({ ok: true, message: `Đã đổi vai trò tài khoản "${updated.name}" thành ${roleName} thành công!` });
+      setTimeout(() => { if (isMountedRef.current) setUserActionFeedback(null); }, 3500);
+    } catch (err) {
+      setUserActionFeedback({ ok: false, message: err.message || 'Không thể cập nhật vai trò người dùng.' });
+    }
+  };
+
+  // Handle order status update with audit trail & optional tracking details
+  const handleUpdateOrderStatus = async (orderId, newStatus, trackingCode, trackingCarrier, note) => {
     const staffName = currentUser?.name || (isStaff ? 'Nhân Viên Kho' : 'Chủ Shop');
     try {
       if (await ApiClient.isServerOnline()) {
-        const updated = await ApiClient.orders.updateStatus(orderId, { status: newStatus });
+        const payload = {
+          status: newStatus,
+          ...(trackingCode !== undefined ? { trackingCode } : {}),
+          ...(trackingCarrier !== undefined ? { trackingCarrier } : {}),
+          ...(note !== undefined ? { note } : {})
+        };
+        const updated = await ApiClient.orders.updateStatus(orderId, payload);
         setOrders(prev => prev.map(o => o.id === orderId ? updated : o));
       } else {
         const updated = orders.map(o => {
@@ -538,6 +601,8 @@ export default function AdminDashboard({
               ...o, 
               orderStatus: newStatus,
               handledBy: staffName,
+              ...(trackingCode !== undefined ? { trackingCode } : {}),
+              ...(trackingCarrier !== undefined ? { trackingCarrier } : {}),
               paymentStatus: newStatus === 'delivered' ? 'paid' : o.paymentStatus
             };
           }
@@ -549,6 +614,27 @@ export default function AdminDashboard({
     } catch (err) {
       console.warn("Update status error:", err);
     }
+  };
+
+  // Open shipping tracking modal
+  const handleOpenShippingModal = (order) => {
+    setShippingModalOrder(order);
+    setShippingTrackingCode(order.trackingCode || `VN${Math.floor(10000000 + Math.random() * 90000000)}`);
+    setShippingCarrier(order.trackingCarrier || 'GHTK - Giao Hàng Tiết Kiệm');
+    setShippingNote('');
+  };
+
+  const handleConfirmShipping = async (e) => {
+    e.preventDefault();
+    if (!shippingModalOrder) return;
+    await handleUpdateOrderStatus(
+      shippingModalOrder.id,
+      'shipping',
+      shippingTrackingCode.trim(),
+      shippingCarrier,
+      shippingNote.trim() || `Bàn giao vận chuyển cho ${shippingCarrier} (Mã vận đơn: ${shippingTrackingCode.trim()})`
+    );
+    setShippingModalOrder(null);
   };
 
   const syncCatalogFromServer = async (fallbackUpdatedList = null) => {
@@ -1563,6 +1649,18 @@ export default function AdminDashboard({
               </button>
 
               <button
+                onClick={() => setActiveTab('users')}
+                className={`pb-3 text-sm font-bold border-b-2 flex items-center gap-2 whitespace-nowrap transition-all ${
+                  activeTab === 'users'
+                    ? 'border-amber-900 text-amber-900'
+                    : 'border-transparent text-stone-500 hover:text-stone-700'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Người Dùng ({usersList.length})</span>
+              </button>
+
+              <button
                 onClick={() => setActiveTab('auditLogs')}
                 className={`pb-3 text-sm font-bold border-b-2 flex items-center gap-2 whitespace-nowrap transition-all ${
                   activeTab === 'auditLogs'
@@ -1604,34 +1702,56 @@ export default function AdminDashboard({
         {/* Tab Content: ORDERS */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
-            {/* Filter pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-              {[
-                { id: 'all', label: 'Tất cả' },
-                { id: 'pending', label: '⏳ Chờ xác nhận' },
-                { id: 'processing', label: '📦 Đang đóng gói' },
-                { id: 'shipping', label: '🚚 Đang giao hàng' },
-                { id: 'delivered', label: '✅ Đã hoàn tất' },
-                { id: 'cancelled', label: '❌ Đã hủy' },
-              ].map(f => (
-                <button
-                  key={f.id}
-                  onClick={() => setOrderFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-xl font-semibold transition-all ${
-                    orderFilter === f.id
-                      ? 'bg-stone-900 text-white'
-                      : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
+            {/* Filter pills & Search bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs scrollbar-none">
+                {[
+                  { id: 'all', label: 'Tất cả' },
+                  { id: 'pending', label: '⏳ Chờ xác nhận' },
+                  { id: 'processing', label: '📦 Đang đóng gói' },
+                  { id: 'shipping', label: '🚚 Đang giao hàng' },
+                  { id: 'delivered', label: '✅ Đã hoàn tất' },
+                  { id: 'cancelled', label: '❌ Đã hủy' },
+                ].map(f => (
+                  <button
+                    key={f.id}
+                    onClick={() => setOrderFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-xl font-semibold whitespace-nowrap transition-all ${
+                      orderFilter === f.id
+                        ? 'bg-stone-900 text-white shadow-xs'
+                        : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Order Search Input */}
+              <div className="relative min-w-[240px] sm:w-72">
+                <input
+                  type="text"
+                  placeholder="Tìm mã đơn, tên khách, SĐT..."
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-900"
+                />
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                {orderSearch && (
+                  <button
+                    onClick={() => setOrderSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 text-xs"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Orders List */}
             {filteredOrders.length === 0 ? (
               <div className="bg-white rounded-2xl p-8 text-center border border-stone-200 text-stone-500 text-xs">
-                Không có đơn hàng nào thuộc trạng thái này.
+                Không tìm thấy đơn hàng nào phù hợp với bộ lọc.
               </div>
             ) : (
               <div className="space-y-3">
@@ -1648,8 +1768,17 @@ export default function AdminDashboard({
                         </span>
                       </div>
 
-                      {/* Action buttons: Status + Print */}
-                      <div className="flex items-center gap-2">
+                      {/* Action buttons: Shipping + Status + Print */}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          onClick={() => handleOpenShippingModal(order)}
+                          className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold flex items-center gap-1 transition-colors"
+                          title="Cập nhật đơn vị vận chuyển và mã vận đơn"
+                        >
+                          <Truck className="w-3.5 h-3.5 text-amber-700" />
+                          <span>{order.trackingCode ? 'Sửa Vận Đơn' : '+ Vận Đơn'}</span>
+                        </button>
+
                         <button
                           onClick={() => onPrintInvoice(order)}
                           className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold flex items-center gap-1.5 transition-colors"
@@ -1689,7 +1818,7 @@ export default function AdminDashboard({
                           {order.items.map((it, idx) => (
                             <div key={idx} className="flex justify-between items-center text-xs">
                               <span className="text-stone-800 line-clamp-1">
-                                {it.name} <span className="text-stone-400">({it.variant})</span> x<strong>{it.quantity}</strong>
+                                {it.name} <span className="text-stone-400">({it.variant || it.selectedColor || 'Mặc định'})</span> x<strong>{it.quantity}</strong>
                               </span>
                               <span className="font-semibold text-stone-900 flex-shrink-0 ml-2">
                                 {formatCurrency(it.price * it.quantity)}
@@ -2569,6 +2698,220 @@ export default function AdminDashboard({
               </button>
             </div>
 
+          </div>
+        )}
+
+        {/* Tab Content: USERS (Admin only) */}
+        {activeTab === 'users' && !isStaff && (
+          <div className="space-y-4">
+            {/* Header & Stats Card */}
+            <div className="bg-white rounded-2xl p-6 border border-stone-200 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-100">
+                <div>
+                  <h2 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                    <Users className="w-5 h-5 text-amber-900" />
+                    Quản Lý Tài Khoản Người Dùng ({usersList.length})
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Danh sách khách hàng, nhân viên và quản trị viên đã đăng ký trên hệ thống.
+                  </p>
+                </div>
+                <button
+                  onClick={loadUsersList}
+                  disabled={usersLoading}
+                  className="px-3.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold flex items-center gap-1.5 transition-colors self-start sm:self-auto"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                  <span>Làm mới</span>
+                </button>
+              </div>
+
+              {/* Stats overview */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 bg-stone-50 rounded-xl border border-stone-200">
+                  <div className="text-stone-500 text-[11px]">Tổng người dùng</div>
+                  <div className="text-lg font-extrabold text-stone-900 mt-0.5">{usersList.length}</div>
+                </div>
+                <div className="p-3 bg-emerald-50/60 rounded-xl border border-emerald-200">
+                  <div className="text-emerald-700 text-[11px] font-semibold">Khách Hàng</div>
+                  <div className="text-lg font-extrabold text-emerald-900 mt-0.5">
+                    {usersList.filter(u => u.role === 'customer').length}
+                  </div>
+                </div>
+                <div className="p-3 bg-blue-50/60 rounded-xl border border-blue-200">
+                  <div className="text-blue-700 text-[11px] font-semibold">Nhân Viên Kho</div>
+                  <div className="text-lg font-extrabold text-blue-900 mt-0.5">
+                    {usersList.filter(u => u.role === 'staff').length}
+                  </div>
+                </div>
+                <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200">
+                  <div className="text-amber-800 text-[11px] font-semibold">Chủ Shop (Admin)</div>
+                  <div className="text-lg font-extrabold text-amber-950 mt-0.5">
+                    {usersList.filter(u => u.role === 'admin').length}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Action Feedback alert if any */}
+            {userActionFeedback && (
+              <div className={`p-3.5 rounded-xl border text-xs flex items-center gap-2 ${
+                userActionFeedback.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-rose-50 border-rose-200 text-rose-800 font-semibold'
+              }`}>
+                <span>{userActionFeedback.ok ? '✅' : '⚠️'}</span>
+                <span>{userActionFeedback.message}</span>
+              </div>
+            )}
+
+            {/* Filter & Search Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+                {[
+                  { id: 'all', label: 'Tất cả vai trò' },
+                  { id: 'customer', label: '👤 Khách hàng' },
+                  { id: 'staff', label: '🛠️ Nhân viên' },
+                  { id: 'admin', label: '👑 Admin' }
+                ].map(f => (
+                  <button
+                    key={f.id}
+                    onClick={() => setUserRoleFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-xl font-semibold transition-all ${
+                      userRoleFilter === f.id
+                        ? 'bg-stone-900 text-white shadow-xs'
+                        : 'bg-white text-stone-600 border border-stone-200 hover:bg-stone-50'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative min-w-[240px] sm:w-72">
+                <input
+                  type="text"
+                  placeholder="Tìm theo tên, email, SĐT..."
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-900"
+                />
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                {userSearch && (
+                  <button
+                    onClick={() => setUserSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 text-xs"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Users List Table / Cards */}
+            {usersLoading ? (
+              <div className="bg-white rounded-2xl p-12 text-center border border-stone-200 text-stone-500 text-xs">
+                <Loader2 className="w-6 h-6 animate-spin mx-auto text-amber-900 mb-2" />
+                Đang tải danh sách tài khoản người dùng...
+              </div>
+            ) : (() => {
+              const filteredUsers = usersList.filter(u => {
+                if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+                if (!userSearch.trim()) return true;
+                const q = userSearch.toLowerCase().trim();
+                return (
+                  String(u.name || '').toLowerCase().includes(q) ||
+                  String(u.email || '').toLowerCase().includes(q) ||
+                  String(u.phone || '').includes(q) ||
+                  String(u.address || '').toLowerCase().includes(q)
+                );
+              });
+
+              if (filteredUsers.length === 0) {
+                return (
+                  <div className="bg-white rounded-2xl p-8 text-center border border-stone-200 text-stone-500 text-xs">
+                    Không tìm thấy tài khoản người dùng nào phù hợp.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="bg-white rounded-2xl border border-stone-200 shadow-xs overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs text-stone-600">
+                      <thead className="bg-stone-50 text-[11px] uppercase tracking-wider text-stone-500 font-bold border-b border-stone-200">
+                        <tr>
+                          <th className="py-3.5 px-4">Thành Viên</th>
+                          <th className="py-3.5 px-4">Liên Hệ</th>
+                          <th className="py-3.5 px-4">Địa Chỉ</th>
+                          <th className="py-3.5 px-4 text-center">Đơn Hàng</th>
+                          <th className="py-3.5 px-4 text-right">Tổng Mua</th>
+                          <th className="py-3.5 px-4 text-center">Vai Trò &amp; Phân Quyền</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100">
+                        {filteredUsers.map(u => {
+                          const isSelf = u.id === currentUser?.id;
+                          return (
+                            <tr key={u.id} className="hover:bg-amber-50/30 transition-colors">
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-700 to-stone-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                                    {(u.name || u.email || 'U')[0].toUpperCase()}
+                                  </div>
+                                  <div>
+                                    <div className="font-bold text-stone-900 flex items-center gap-1.5">
+                                      <span>{u.name}</span>
+                                      {isSelf && (
+                                        <span className="text-[9px] bg-amber-100 text-amber-900 px-1 py-0.2 rounded font-bold">
+                                          Bạn
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-stone-400 font-mono">{u.email}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-stone-700 font-medium">
+                                {u.phone || <span className="text-stone-300">Chưa có</span>}
+                              </td>
+                              <td className="py-3 px-4 text-stone-600 max-w-[200px] truncate" title={`${u.address || ''}, ${u.city || ''}`}>
+                                {u.address ? `${u.address}, ${u.city || ''}` : <span className="text-stone-300">Chưa có</span>}
+                              </td>
+                              <td className="py-3 px-4 text-center font-bold text-stone-900">
+                                {u.ordersCount || 0}
+                              </td>
+                              <td className="py-3 px-4 text-right font-bold text-amber-950">
+                                {formatCurrency(u.totalSpent || 0)}
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <select
+                                    value={u.role || 'customer'}
+                                    disabled={isSelf}
+                                    onChange={(e) => handleUpdateUserRole(u.id, e.target.value)}
+                                    className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-900 ${
+                                      u.role === 'admin'
+                                        ? 'bg-amber-100 border-amber-300 text-amber-900'
+                                        : u.role === 'staff'
+                                        ? 'bg-blue-100 border-blue-300 text-blue-900'
+                                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    } ${isSelf ? 'opacity-70 cursor-not-allowed' : ''}`}
+                                    title={isSelf ? 'Không thể tự đổi vai trò của chính mình' : 'Chuyển đổi vai trò người dùng'}
+                                  >
+                                    <option value="customer">👤 Khách Hàng</option>
+                                    <option value="staff">🛠️ Nhân Viên (Staff)</option>
+                                    <option value="admin">👑 Chủ Shop (Admin)</option>
+                                  </select>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -3650,6 +3993,103 @@ export default function AdminDashboard({
               </ul>
             </div>
 
+          </div>
+        )}
+
+        {/* Shipping / Tracking Code Modal */}
+        {shippingModalOrder && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+            <div className="bg-white rounded-2xl shadow-2xl border border-stone-200 max-w-lg w-full overflow-hidden">
+              <div className="bg-gradient-to-r from-stone-900 to-stone-800 text-white px-6 py-4 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30">
+                    <Truck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base leading-tight">Cập Nhật Thông Tin Vận Đơn</h3>
+                    <p className="text-xs text-stone-400">Đơn hàng: #{shippingModalOrder.id}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShippingModalOrder(null)}
+                  className="text-stone-400 hover:text-white p-1 rounded-lg hover:bg-stone-800 transition-colors"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmShipping} className="p-6 space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-stone-600 mb-1.5">
+                    Đơn vị vận chuyển
+                  </label>
+                  <select
+                    value={shippingCarrier}
+                    onChange={(e) => setShippingCarrier(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 bg-white"
+                  >
+                    <option value="GHTK - Giao Hàng Tiết Kiệm">GHTK - Giao Hàng Tiết Kiệm</option>
+                    <option value="GHN - Giao Hàng Nhanh">GHN - Giao Hàng Nhanh</option>
+                    <option value="Viettel Post">Viettel Post</option>
+                    <option value="VNPost - Bưu điện Việt Nam">VNPost - Bưu điện Việt Nam</option>
+                    <option value="J&T Express">J&T Express</option>
+                    <option value="Shopee Xpress (SPX)">Shopee Xpress (SPX)</option>
+                    <option value="Hỏa Tốc Grab / Be / ShopeeFood">Hỏa Tốc Grab / Be / ShopeeFood</option>
+                    <option value="Tự giao hàng (Tiệm Nhà Nhỏ)">Tự giao hàng (Tiệm Nhà Nhỏ)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-stone-600 mb-1.5">
+                    Mã vận đơn (Tracking Code) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={shippingTrackingCode}
+                    onChange={(e) => setShippingTrackingCode(e.target.value)}
+                    placeholder="Ví dụ: VN84918239, SNN982341..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm font-mono uppercase focus:outline-hidden focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-stone-600 mb-1.5">
+                    Ghi chú điều phối (tùy chọn)
+                  </label>
+                  <textarea
+                    rows="2"
+                    value={shippingNote}
+                    onChange={(e) => setShippingNote(e.target.value)}
+                    placeholder="Ghi chú người gửi, thông tin tài xế hoặc dặn dò giao hàng..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 resize-none"
+                  />
+                </div>
+
+                <div className="bg-stone-50 rounded-xl p-3 text-xs text-stone-600 border border-stone-200">
+                  <p className="font-semibold text-stone-700 mb-1">Khách nhận hàng: {shippingModalOrder.customer?.name || 'Khách vãng lai'}</p>
+                  <p className="truncate">SĐT: {shippingModalOrder.customer?.phone || '—'} • Đ/c: {shippingModalOrder.customer?.address || '—'}</p>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShippingModalOrder(null)}
+                    className="px-4 py-2.5 rounded-xl border border-stone-300 text-stone-700 text-sm font-medium hover:bg-stone-100 transition-colors"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold shadow-xs flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Truck className="w-4 h-4" />
+                    Xác Nhận Xuất Vận Đơn
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         )}
 

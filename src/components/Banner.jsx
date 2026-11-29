@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { Truck, RotateCcw, HeartHandshake, Bot, ArrowRight, Flame, Clock } from 'lucide-react';
-import { STORE_INFO } from '../data/initialData';
 
 export default function Banner({ onOpenChat, onExplore }) {
   // Flash sale countdown timer (Hours, Minutes, Seconds)

@@ -249,6 +249,130 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ message: 'Đăng xuất thành công.' });
 });
 
+// Update own profile
+app.put('/api/auth/profile', requireAuth, async (req, res) => {
+  const { name, phone, address, city } = req.body || {};
+  if (name && name.trim().length < 2) {
+    return res.status(400).json({ error: 'Họ và tên phải có ít nhất 2 ký tự.' });
+  }
+
+  const updatedUser = db.update('users', u => u.id === req.user.id, u => ({
+    ...u,
+    name: name !== undefined ? name.trim() : u.name,
+    phone: phone !== undefined ? String(phone).trim() : u.phone,
+    address: address !== undefined ? String(address).trim() : u.address,
+    city: city !== undefined ? String(city).trim() : u.city
+  }));
+
+  db.logAudit(
+    req.user.id,
+    updatedUser.name,
+    updatedUser.role,
+    'USER_PROFILE_UPDATE',
+    req.user.id,
+    'Cập nhật thông tin tài khoản cá nhân.'
+  );
+
+  await db.flushRemote();
+
+  res.json({
+    user: {
+      id: updatedUser.id,
+      email: updatedUser.email,
+      name: updatedUser.name,
+      phone: updatedUser.phone || '',
+      address: updatedUser.address || '',
+      city: updatedUser.city || '',
+      role: updatedUser.role
+    }
+  });
+});
+
+// Get all users (Admin only)
+app.get('/api/users', requireRole(['admin']), (req, res) => {
+  const allUsers = db.get('users') || [];
+  const allOrders = db.get('orders') || [];
+
+  const sanitizedUsers = allUsers.map(u => {
+    const userOrders = allOrders.filter(o =>
+      o.customerId === u.id ||
+      (u.email && o.customer?.email?.toLowerCase() === u.email.toLowerCase()) ||
+      (u.phone && o.customer?.phone === u.phone)
+    );
+    const completedOrders = userOrders.filter(o => o.orderStatus !== 'cancelled');
+    const totalSpent = completedOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+
+    return {
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      phone: u.phone || '',
+      address: u.address || '',
+      city: u.city || '',
+      role: u.role || 'customer',
+      createdAt: u.createdAt || null,
+      ordersCount: userOrders.length,
+      totalSpent
+    };
+  });
+
+  res.json(sanitizedUsers);
+});
+
+// Update user role (Admin only)
+app.put('/api/users/:id/role', requireRole(['admin']), async (req, res) => {
+  const { id } = req.params;
+  const { role } = req.body || {};
+
+  const targetUser = db.findOne('users', u => u.id === id);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'Không tìm thấy người dùng trong hệ thống.' });
+  }
+
+  // Chống tự hạ quyền của chính mình
+  if (req.user.id === targetUser.id) {
+    return res.status(400).json({ error: 'Bạn không thể tự thay đổi vai trò của chính mình để tránh mất quyền quản trị.' });
+  }
+
+  const validRoles = ['admin', 'staff', 'customer'];
+  if (!validRoles.includes(role)) {
+    return res.status(400).json({ error: 'Vai trò không hợp lệ (hỗ trợ: admin, staff, customer).' });
+  }
+
+  const roleLabels = {
+    admin: 'Chủ Shop (Admin)',
+    staff: 'Nhân Viên (Staff)',
+    customer: 'Khách Hàng (Customer)'
+  };
+
+  const updatedUser = db.update('users', u => u.id === id, u => ({
+    ...u,
+    role
+  }));
+
+  db.logAudit(
+    req.user.id,
+    req.user.name,
+    req.user.role,
+    'USER_ROLE_UPDATE',
+    id,
+    `Đổi vai trò người dùng "${targetUser.name}" (${targetUser.email}) từ ${roleLabels[targetUser.role] || targetUser.role} sang ${roleLabels[role] || role}.`
+  );
+
+  await db.flushRemote();
+
+  res.json({
+    id: updatedUser.id,
+    email: updatedUser.email,
+    name: updatedUser.name,
+    phone: updatedUser.phone || '',
+    address: updatedUser.address || '',
+    city: updatedUser.city || '',
+    role: updatedUser.role,
+    createdAt: updatedUser.createdAt || null
+  });
+});
+
 // ============================================================================
 // 2. PRODUCT MANAGEMENT ROUTES
 // ============================================================================
@@ -467,6 +591,8 @@ app.post('/api/orders', (req, res) => {
     const itemSubtotal = itemPrice * quantity;
     calculatedSubtotal += itemSubtotal;
 
+    const resolvedVariant = item.variant || [item.selectedColor, item.selectedSize].filter(Boolean).join(' - ') || 'Mặc định';
+
     verifiedItems.push({
       id: product.id,
       productId: product.id,
@@ -474,6 +600,7 @@ app.post('/api/orders', (req, res) => {
       price: itemPrice,
       image: (product.images && product.images[0]) || '/products/sp-001.jpg',
       quantity,
+      variant: resolvedVariant,
       selectedColor: item.selectedColor || 'Mặc định',
       selectedSize: item.selectedSize || 'Tiêu chuẩn',
       subtotal: itemSubtotal
@@ -652,6 +779,104 @@ app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) =>
     `[${staffRole}] ${staffName} đã cập nhật trạng thái đơn ${id} thành "${statusLabels[status] || status}".`
   );
 
+  res.json(updatedOrder);
+});
+
+// Customer & Admin/Staff Cancel Order (Chỉ cho phép hủy khi đơn ở trạng thái "pending")
+app.put('/api/orders/:id/cancel', async (req, res) => {
+  const { id } = req.params;
+  const { reason = 'Khách hàng yêu cầu hủy đơn', email, phone } = req.body || {};
+
+  const currentOrder = db.findOne('orders', o => o.id === id);
+  if (!currentOrder) {
+    return res.status(404).json({ error: 'Không tìm thấy đơn hàng cần hủy.' });
+  }
+
+  if (currentOrder.orderStatus === 'cancelled') {
+    return res.json(currentOrder);
+  }
+
+  if (currentOrder.orderStatus !== 'pending') {
+    return res.status(400).json({
+      error: `Đơn hàng đã chuyển sang trạng thái "${currentOrder.orderStatus === 'processing' ? 'Đang đóng gói' : currentOrder.orderStatus === 'shipping' ? 'Đang giao hàng' : 'Đã hoàn tất'}" nên không thể tự hủy trực tiếp. Vui lòng liên hệ Hotline/Zalo của shop để được hỗ trợ!`
+    });
+  }
+
+  let allowed = false;
+  let actorName = 'Khách hàng';
+  let actorRole = 'customer';
+
+  if (req.user) {
+    actorName = req.user.name;
+    actorRole = req.user.role;
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      allowed = true;
+    } else if (
+      (currentOrder.customerId && currentOrder.customerId === req.user.id) ||
+      (req.user.email && currentOrder.customer?.email?.toLowerCase() === req.user.email.toLowerCase())
+    ) {
+      allowed = true;
+    }
+  } else {
+    // Guest cancellation: verify provided email or phone matches order
+    const guestEmail = String(email || '').trim().toLowerCase();
+    const guestPhone = String(phone || '').trim();
+    if (
+      (guestEmail && currentOrder.customer?.email?.toLowerCase() === guestEmail) ||
+      (guestPhone && currentOrder.customer?.phone === guestPhone) ||
+      (!currentOrder.customerId && !currentOrder.customer?.email)
+    ) {
+      allowed = true;
+      actorName = currentOrder.customer?.name || 'Khách vãng lai';
+    }
+  }
+
+  if (!allowed) {
+    return res.status(403).json({ error: 'Bạn không có quyền hủy đơn hàng này.' });
+  }
+
+  const cleanReason = String(reason || 'Khách hàng yêu cầu hủy đơn').trim().slice(0, 300);
+
+  const updatedOrder = db.update('orders', o => o.id === id, (order) => {
+    const currentTimeline = order.timeline || [];
+    const timelineEntry = {
+      status: 'cancelled',
+      time: new Date().toISOString(),
+      handler: `${actorRole === 'admin' ? 'Chủ Shop' : actorRole === 'staff' ? 'Nhân viên' : 'Khách hàng'}: ${actorName}`,
+      note: `Hủy đơn: ${cleanReason}`
+    };
+
+    return {
+      ...order,
+      orderStatus: 'cancelled',
+      cancelledAt: new Date().toISOString(),
+      cancelReason: cleanReason,
+      handledBy: `${actorRole === 'admin' ? 'Chủ Shop' : actorRole === 'staff' ? 'Nhân viên' : 'Khách hàng'}: ${actorName}`,
+      timeline: [...currentTimeline, timelineEntry]
+    };
+  });
+
+  // Hoàn trả tồn kho cho sản phẩm
+  if (Array.isArray(currentOrder.items)) {
+    currentOrder.items.forEach(item => {
+      const pid = item.productId || item.id;
+      db.update('products', p => p.id === pid, prod => ({
+        ...prod,
+        stock: (Number(prod.stock) || 0) + Number(item.quantity)
+      }));
+    });
+  }
+
+  db.logAudit(
+    req.user?.id || 'guest',
+    actorName,
+    actorRole,
+    'ORDER_CANCEL',
+    id,
+    `Đơn hàng ${id} đã được hủy (${cleanReason}). Đã hoàn trả tồn kho sản phẩm.`
+  );
+
+  await db.flushRemote();
   res.json(updatedOrder);
 });
 

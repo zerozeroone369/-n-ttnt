@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, CheckCircle, QrCode, CreditCard, Truck, ShieldCheck, Copy, ArrowRight, MessageSquareText } from 'lucide-react';
+import { X, CheckCircle, QrCode, Truck, Copy, MessageSquareText } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { formatCurrency } from '../services/aiChatEngine';
 import { STORE_INFO } from '../data/initialData';

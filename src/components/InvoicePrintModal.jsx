@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Printer, CheckCircle, Package } from 'lucide-react';
+import { X, Printer } from 'lucide-react';
 import { formatCurrency } from '../services/aiChatEngine';
 import { STORE_INFO } from '../data/initialData';
 

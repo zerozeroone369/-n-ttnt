@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Smartphone, Download, CheckCircle2, Zap, Share2, PlusSquare, QrCode, Copy, Check, ExternalLink, Globe, Sparkles } from 'lucide-react';
+import { X, Smartphone, CheckCircle2, Zap, Share2, PlusSquare, QrCode, Copy, Check, Sparkles } from 'lucide-react';
 
 export default function AppDownloadModal({ 
   isOpen, 

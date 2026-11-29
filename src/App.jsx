@@ -439,6 +439,36 @@ export default function App() {
     setIsChatOpen(true);
   };
 
+  const handleCancelOrder = async (orderId, reason) => {
+    try {
+      if (await ApiClient.isServerOnline()) {
+        const updated = await ApiClient.orders.cancel(orderId, {
+          reason,
+          email: currentUser?.email,
+          phone: currentUser?.phone
+        });
+        setOrders(prev => prev.map(o => o.id === orderId ? updated : o));
+        try {
+          const freshProds = await ApiClient.products.getAll();
+          if (Array.isArray(freshProds) && freshProds.length > 0) {
+            setProducts(freshProds);
+            StorageService.saveProducts(freshProds);
+          }
+        } catch {
+          // Non-blocking
+        }
+      } else {
+        const updated = StorageService.cancelOrder(orderId, reason);
+        setOrders(updated);
+      }
+      showToast('Đã hủy đơn hàng thành công và cập nhật lại tồn kho! 📦');
+      return true;
+    } catch (err) {
+      showToast(err.message || 'Không thể hủy đơn hàng. Vui lòng thử lại.');
+      return false;
+    }
+  };
+
   const handleApplyCouponFromChat = (coupon) => {
     setAppliedCoupon(coupon);
     showToast(`Đã áp dụng mã "${coupon.code}" vào giỏ hàng! 🎉`);
@@ -707,6 +737,7 @@ export default function App() {
         orders={orders}
         currentUser={currentUser}
         onOpenChatWithOrder={handleOpenChatWithOrder}
+        onCancelOrder={handleCancelOrder}
       />
 
       {/* Checkout Modal */}

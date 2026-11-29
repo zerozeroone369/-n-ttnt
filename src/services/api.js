@@ -248,6 +248,17 @@ export const ApiClient = {
       }
     },
 
+    async updateProfile(profileData) {
+      const data = await request('/auth/profile', {
+        method: 'PUT',
+        body: JSON.stringify(profileData)
+      });
+      if (data?.user) {
+        localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+      }
+      return data.user;
+    },
+
     async logout() {
       const token = localStorage.getItem(TOKEN_KEY);
       if (token) {
@@ -281,6 +292,19 @@ export const ApiClient = {
     updateStatus: (id, statusPayload) => request(`/orders/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify(statusPayload)
+    }),
+    cancel: (id, payload = {}) => request(`/orders/${id}/cancel`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    })
+  },
+
+  // Users (Admin only)
+  users: {
+    getAll: () => request('/users'),
+    updateRole: (id, role) => request(`/users/${id}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role })
     })
   },
 

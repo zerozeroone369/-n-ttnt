@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Bot, Send, X, Sparkles, ShoppingBag, Eye, RotateCcw, Check, 
   Package, Truck, Tag, Phone, ExternalLink, Settings, Compass, ShoppingCart, 
-  ShieldCheck, CheckCircle2, AlertCircle, Plus, Minus, QrCode, ChevronRight, User, RefreshCw, Brain
+  ShieldCheck, CheckCircle2, Plus, Minus, QrCode, ChevronRight, User, RefreshCw, Brain
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { 
@@ -521,9 +521,11 @@ export default function Chatbot({
         ]
       };
 
+      let saved = null;
       if (onOrderSuccess) {
-        await onOrderSuccess(newOrder);
+        saved = await onOrderSuccess(newOrder);
       }
+      const confirmedOrder = saved || newOrder;
 
       confetti({
         particleCount: 80,
@@ -538,21 +540,21 @@ export default function Chatbot({
         return copy;
       });
 
-      // Append confirmation message
+      // Append confirmation message with real confirmed order ID
       setMessages((prev) => [
         ...prev,
         {
           id: `bot-${Date.now()}`,
           sender: 'bot',
-          text: `🎉 **ĐẶT HÀNG THÀNH CÔNG! ĐƠN HÀNG #${newOrder.id}**\n\n` +
-                `Cảm ơn bạn **${newOrder.customer.name}** đã tin tưởng đặt mua tại Tiệm Nhà Nhỏ! 🌿\n\n` +
-                `• **Mã đơn hàng:** \`${newOrder.id}\`\n` +
-                `• **Tổng thanh toán:** **${formatCurrency(newOrder.total)}**\n` +
-                `• **Phương thức:** ${newOrder.paymentMethod === 'vietqr' ? '📱 Quét mã VietQR chuyển khoản (MB Bank)' : '💵 Thanh toán COD khi nhận hàng'}\n` +
-                `• **Địa chỉ nhận:** ${newOrder.customer.address}, ${newOrder.customer.city}\n\n` +
+          text: `🎉 **ĐẶT HÀNG THÀNH CÔNG! ĐƠN HÀNG #${confirmedOrder.id}**\n\n` +
+                `Cảm ơn bạn **${confirmedOrder.customer.name}** đã tin tưởng đặt mua tại Tiệm Nhà Nhỏ! 🌿\n\n` +
+                `• **Mã đơn hàng:** \`${confirmedOrder.id}\`\n` +
+                `• **Tổng thanh toán:** **${formatCurrency(confirmedOrder.total)}**\n` +
+                `• **Phương thức:** ${confirmedOrder.paymentMethod === 'vietqr' ? '📱 Quét mã VietQR chuyển khoản (MB Bank)' : '💵 Thanh toán COD khi nhận hàng'}\n` +
+                `• **Địa chỉ nhận:** ${confirmedOrder.customer.address}, ${confirmedOrder.customer.city}\n\n` +
                 `Đơn hàng đã được lưu trữ bền vững vào hệ thống máy chủ và chuyển sang bộ phận đóng gói. Bạn có thể theo dõi hành trình thời gian thực ngay bên dưới nhé! 👇`,
           actionType: 'order_tracking',
-          order: newOrder,
+          order: confirmedOrder,
           timestamp: new Date().toISOString()
         }
       ]);

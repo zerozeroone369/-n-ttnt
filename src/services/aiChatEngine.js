@@ -31,7 +31,7 @@ export const getOrdersForUser = (orders = [], currentUser) => {
 };
 
 const isOrderLookupQuery = (text, normalized) =>
-  /ORD-\d{4}/i.test(text) ||
+  /ORD-[A-Z0-9-]+/i.test(text) ||
   normalized.includes('don hang') ||
   normalized.includes('don gan nhat') ||
   normalized.includes('don cua toi') ||
@@ -523,7 +523,7 @@ export const CustomerCareEngine = {
    */
   handleQuery(text, normalized, orders, products) {
     // 1. Order Tracking by ID or phone
-    const orderCodeMatch = text.match(/ORD-\d{4}/i);
+    const orderCodeMatch = text.match(/ORD-[A-Z0-9-]+/i);
     const isTracking = orderCodeMatch || normalized.includes("tra cuu don") || normalized.includes("kiem tra don") || normalized.includes("don hang cua toi") || normalized.includes("tinh trang don");
 
     if (isTracking) {
@@ -606,7 +606,7 @@ export const AIChatEngine = {
     const provider = options.forceLocal ? 'local' : (options.forceGemini ? 'gemini' : settings?.aiProvider);
     const history = Array.isArray(options.history) ? options.history : [];
     const accessibleOrders = getOrdersForUser(currentOrders, currentUser);
-    const orderCodeMatch = text.match(/ORD-\d{4}/i);
+    const orderCodeMatch = text.match(/ORD-[A-Z0-9-]+/i);
 
     if (isOrderLookupQuery(text, normalized) && !currentUser) {
       return {
@@ -804,7 +804,7 @@ export const AIChatEngine = {
     // =========================================================================
     // MODULE B: ORDER INTELLIGENCE & SHIPMENT FULFILLMENT (Vận hành đơn hàng)
     // =========================================================================
-    const orderMatch = text.match(/ORD-\d{4}/i);
+    const orderMatch = text.match(/ORD-[A-Z0-9-]+/i);
     const isOrderQuery = 
       orderMatch ||
       normalized.includes("don hang") || 
