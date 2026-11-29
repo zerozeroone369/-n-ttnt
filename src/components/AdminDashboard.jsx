@@ -119,7 +119,7 @@ export default function AdminDashboard({
   const [dbPersistence, setDbPersistence] = useState(null);
   const [bridgeStatus, setBridgeStatus] = useState({ installed: false, version: null, shopeeTabs: 0 });
   const [bridgeGuideOpen, setBridgeGuideOpen] = useState(false);
-  const [scrapeMode, setScrapeMode] = useState('server'); // 'server' | 'bridge'
+  const [scrapeMode, setScrapeMode] = useState('bridge'); // 'bridge' | 'server'
   const activeBridgeCleanupRef = useRef(null);
   const isMountedRef = useRef(true);
 
@@ -3665,42 +3665,17 @@ export default function AdminDashboard({
               <div className="flex flex-wrap items-center gap-3 mt-4">
                 <button
                   type="button"
-                  onClick={handleShopeeScrape}
-                  disabled={shopeeLoading || !shopeeKeywords.trim()}
-                  className={`px-5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-sm ${
-                    shopeeLoading
-                      ? 'bg-stone-200 text-stone-500 cursor-not-allowed'
-                      : 'bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white hover:shadow-md'
-                  }`}
-                >
-                  {shopeeLoading && scrapeMode === 'server' ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Đang cào dữ liệu...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Globe className="w-4 h-4" />
-                      <span>Bắt Đầu Cào</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
                   onClick={handleBridgeScrape}
                   disabled={shopeeLoading || !shopeeKeywords.trim()}
                   title={
                     bridgeStatus.installed
-                      ? `Chạy ngay bằng Chrome cá nhân v${bridgeStatus.version || '1.0.0'} (IP nhà + Cookie thật)`
-                      : 'Cài Chrome Extension Bridge để cào bằng IP mạng nhà của bạn'
+                      ? `Chạy ngay bằng Chrome cá nhân v${bridgeStatus.version || '1.0.0'} (IP nhà + Cookie thật — khuyên dùng)`
+                      : 'Cài Chrome Extension Bridge để cào bằng IP mạng nhà của bạn (khuyên dùng)'
                   }
                   className={`px-5 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-sm ${
                     shopeeLoading
                       ? 'bg-stone-200 text-stone-500 cursor-not-allowed'
-                      : bridgeStatus.installed
-                        ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white hover:shadow-md'
-                        : 'border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800'
+                      : 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white hover:shadow-md'
                   }`}
                 >
                   {shopeeLoading && scrapeMode === 'bridge' ? (
@@ -3711,7 +3686,31 @@ export default function AdminDashboard({
                   ) : (
                     <>
                       <Zap className="w-4 h-4" />
-                      <span>Cào qua Chrome Extension</span>
+                      <span>Cào qua Chrome Extension (Khuyên Dùng)</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShopeeScrape}
+                  disabled={shopeeLoading || !shopeeKeywords.trim()}
+                  title="Cào dự phòng từ máy chủ qua ZenRows / Crawlbase (dễ gặp CAPTCHA Shopee với trang tìm kiếm)"
+                  className={`px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center gap-2 transition-all ${
+                    shopeeLoading
+                      ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed'
+                      : 'bg-orange-50 hover:bg-orange-100 text-orange-800 border-orange-300'
+                  }`}
+                >
+                  {shopeeLoading && scrapeMode === 'server' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Đang cào Server API...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Globe className="w-4 h-4" />
+                      <span>Cào qua Server API (ZenRows)</span>
                     </>
                   )}
                 </button>
@@ -3733,37 +3732,14 @@ export default function AdminDashboard({
                 </div>
 
                 <button
-                  onClick={() => setShopeeKeywords('áo thun nam nữ, nến thơm decor phòng ngủ, cà phê arabica, tai nghe bluetooth, túi xách nữ da')}
+                  type="button"
+                  onClick={() => setShopeeKeywords('nến thơm, tai nghe bluetooth, cà phê rang xay, áo sơ mi linen')}
                   disabled={shopeeLoading}
-                  className="px-4 py-2.5 rounded-xl text-sm font-medium border border-stone-300 text-stone-700 hover:bg-stone-50 transition-all flex items-center gap-2"
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-medium border border-stone-300 text-stone-700 hover:bg-stone-50 transition-all flex items-center gap-1.5 ml-auto"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Mặc định (5 nhóm)
+                  <span>Khôi phục 4 ngành mặc định</span>
                 </button>
-
-                <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-                  <span className="text-xs font-semibold text-stone-500 mr-1">Gợi ý từ khóa:</span>
-                  {[
-                    { label: 'Quần nữ', kw: 'quần nữ' },
-                    { label: 'Áo khoác', kw: 'áo khoác' },
-                    { label: 'Áo thun', kw: 'áo thun' },
-                    { label: 'Áo polo', kw: 'áo polo' },
-                    { label: 'Quần đùi', kw: 'quần đùi' },
-                    { label: 'Tất vớ', kw: 'tất' },
-                    { label: 'Nến thơm', kw: 'nến thơm' },
-                    { label: 'Cà phê', kw: 'cà phê' },
-                    { label: 'Tai nghe', kw: 'tai nghe' }
-                  ].map(chip => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      onClick={() => setShopeeKeywords(chip.kw)}
-                      className="px-2.5 py-1 text-xs rounded-lg bg-stone-100 hover:bg-orange-100 hover:text-orange-700 text-stone-700 font-medium transition-colors"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
 
