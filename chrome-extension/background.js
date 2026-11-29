@@ -17,7 +17,29 @@ function isAllowedSender(sender) {
   }
 }
 
-function parseShopeeTarget(input) {
+const DIVERSE_BRIDGE_STRATEGIES = [
+  { sortBy: 'sales', newest: 0, page: 0 },
+  { sortBy: 'pop', newest: 30, page: 1 },
+  { sortBy: 'relevancy', newest: 60, page: 2 }
+];
+
+function buildDiversifiedKeywordApiUrls(kw, diversify, kwIndex = 0) {
+  if (!diversify) {
+    return [
+      `https://shopee.vn/api/v4/search/search_items?by=relevancy&keyword=${encodeURIComponent(kw)}&limit=30&newest=0&order=desc&page_type=search`
+    ];
+  }
+  const offset = (kwIndex + Math.floor(Date.now() / 60000)) % DIVERSE_BRIDGE_STRATEGIES.length;
+  const first = DIVERSE_BRIDGE_STRATEGIES[offset];
+  const second = DIVERSE_BRIDGE_STRATEGIES[(offset + 1) % DIVERSE_BRIDGE_STRATEGIES.length];
+  return [
+    `https://shopee.vn/api/v4/search/search_items?by=${first.sortBy}&keyword=${encodeURIComponent(kw)}&limit=30&newest=${first.newest}&order=desc&page_type=search`,
+    `https://shopee.vn/api/v4/search/search_items?by=${second.sortBy}&keyword=${encodeURIComponent(kw)}&limit=30&newest=${second.newest}&order=desc&page_type=search`
+  ];
+}
+
+function parseShopeeTarget(input, options = {}) {
+  const { diversify = false, kwIndex = 0 } = options || {};
   const raw = String(input || '').trim();
   let candidate = raw;
   if (/^(?:www\.)?shopee\.vn\//i.test(candidate)) {
@@ -53,11 +75,7 @@ function parseShopeeTarget(input) {
             kind: 'search',
             keywordText: kw,
             pageUrl: `https://shopee.vn${u.pathname}${u.search}`,
-            apiUrls: kw
-              ? [
-                  `https://shopee.vn/api/v4/search/search_items?by=relevancy&keyword=${encodeURIComponent(kw)}&limit=30&newest=0&order=desc&page_type=search`
-                ]
-              : []
+            apiUrls: kw ? buildDiversifiedKeywordApiUrls(kw, diversify, kwIndex) : []
           };
         }
         const catMatch = u.pathname.match(/-cat\.(\d+(?:\.\d+)*)\/?$/i);
@@ -69,7 +87,7 @@ function parseShopeeTarget(input) {
             pageUrl: `https://shopee.vn${u.pathname}${u.search}`,
             apiUrls: leafCatId
               ? [
-                  `https://shopee.vn/api/v4/search/search_items?by=pop&limit=30&match_id=${encodeURIComponent(leafCatId)}&newest=0&order=desc&page_type=search`
+                  `https://shopee.vn/api/v4/search/search_items?by=pop&limit=30&match_id=${encodeURIComponent(leafCatId)}&newest=${diversify ? 30 : 0}&order=desc&page_type=search`
                 ]
               : []
           };
@@ -80,13 +98,17 @@ function parseShopeeTarget(input) {
     }
   }
 
+  const strat = diversify
+    ? DIVERSE_BRIDGE_STRATEGIES[(kwIndex + Math.floor(Date.now() / 60000)) % DIVERSE_BRIDGE_STRATEGIES.length]
+    : { sortBy: 'relevancy', page: 0 };
+
   return {
     kind: 'keyword',
     keywordText: raw,
-    pageUrl: `https://shopee.vn/search?keyword=${encodeURIComponent(raw)}`,
-    apiUrls: [
-      `https://shopee.vn/api/v4/search/search_items?by=relevancy&keyword=${encodeURIComponent(raw)}&limit=30&newest=0&order=desc&page_type=search`
-    ]
+    pageUrl: diversify
+      ? `https://shopee.vn/search?keyword=${encodeURIComponent(raw)}&page=${strat.page}&sortBy=${strat.sortBy}`
+      : `https://shopee.vn/search?keyword=${encodeURIComponent(raw)}`,
+    apiUrls: buildDiversifiedKeywordApiUrls(raw, diversify, kwIndex)
   };
 }
 
@@ -452,7 +474,7 @@ function scrollAndExtractInPageDom(scrollYValue, includePdp) {
   }
 }
 
-async function runExtensionScrape({ keywords = [], limit = 20, emit, isAborted }) {
+async function runExtensionScrape({ keywords = [], limit = 20, diversify = false, emit, isAborted }) {
   const createdTabIds = [];
   const entries = [];
 
@@ -462,7 +484,7 @@ async function runExtensionScrape({ keywords = [], limit = 20, emit, isAborted }
       (t) => t.id && t.url && !/\/buyer\/login|\/verify\//i.test(t.url)
     );
 
-    emit(`[*] Chrome Extension Bridge bắt đầu cào ${keywords.length} mục tiêu (giới hạn ${limit})...\n`);
+    emit(`[*] Chrome Extension Bridge bắt đầu cào ${keywords.length} mục tiêu (giới hạn ${limit}${diversify ? ' · Chế độ Đa dạng' : ''})...\n`);
     if (reusableTab) {
       emit(`[*] Đang tận dụng tab Shopee mở sẵn (#${reusableTab.id}) để gọi API nội bộ với IP nhà...\n`);
     } else {
@@ -474,7 +496,7 @@ async function runExtensionScrape({ keywords = [], limit = 20, emit, isAborted }
       const kw = String(keywords[idx] || '').trim();
       if (!kw) continue;
 
-      const target = parseShopeeTarget(kw);
+      const target = parseShopeeTarget(kw, { diversify, kwIndex: idx });
       const entry = {
         keyword: kw,
         pageUrl: target.pageUrl,
@@ -513,7 +535,10 @@ async function runExtensionScrape({ keywords = [], limit = 20, emit, isAborted }
               if (check.ok) {
                 tier1Succeeded = true;
                 emit(`    ✓ [Tier 1] Nhận JSON thật từ Shopee API cho '${kw}'.\n`);
-                break;
+                if (!diversify || target.kind === 'product') {
+                  break;
+                }
+                continue;
               }
             } else if (outcome?.status === 401) {
               entry.loginRequired = true;
@@ -712,6 +737,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const entries = await runExtensionScrape({
         keywords: Array.isArray(msg.keywords) ? msg.keywords : [],
         limit: Number(msg.limit) || 20,
+        diversify: Boolean(msg.diversify),
         emit,
         isAborted: () => aborted
       });

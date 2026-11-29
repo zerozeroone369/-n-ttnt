@@ -335,11 +335,12 @@ export const ApiClient = {
 
   // Shopee Scraper & Sync
   shopee: {
-    scrape: (keywords = [], limit = 20, provider = '') => request('/shopee/scrape', {
+    scrape: (keywords = [], limit = 20, provider = '', diversify = true) => request('/shopee/scrape', {
       method: 'POST',
       body: JSON.stringify({
         keywords,
         limit,
+        diversify: Boolean(diversify),
         ...(provider ? { provider } : {})
       })
     }),

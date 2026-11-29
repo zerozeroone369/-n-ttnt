@@ -18,7 +18,9 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { extractCoreAuthCookieHeader, normalizeShopeeCookieHeader } from '../src/utils/shopeeCookie.js';
 import {
+  isNearDuplicateTitle,
   normalizeText,
+  normalizeTitleTokens,
   parseShopeeCategoryUrl,
   parseShopeeProductUrl,
   parseShopeeSearchUrl,
@@ -130,7 +132,8 @@ export function loadShopeeCookieHeader(cookieFilePath = '', env = process.env) {
   };
 }
 
-export function resolveTargetForInput(kw) {
+export function resolveTargetForInput(kw, queryOptions = {}) {
+  const { sortBy = 'relevancy', page = 0 } = queryOptions || {};
   const productUrl = parseShopeeProductUrl(kw);
   if (productUrl) {
     return {
@@ -151,40 +154,84 @@ export function resolveTargetForInput(kw) {
   const categoryUrlObj = parseShopeeCategoryUrl(kw);
   if (categoryUrlObj) {
     const sep = categoryUrlObj.targetUrl.includes('?') ? '&' : '?';
+    const catSort = queryOptions?.sortBy || 'pop';
     return {
       kind: 'category',
       targetUrl: categoryUrlObj.targetUrl,
-      fallbackUrl: `${categoryUrlObj.targetUrl}${sep}page=0&sortBy=pop`,
+      fallbackUrl: `${categoryUrlObj.targetUrl}${sep}page=${page}&sortBy=${catSort}`,
       categoryId: categoryUrlObj.categoryId
     };
   }
   const searchUrl = `https://shopee.vn/search?keyword=${encodeURIComponent(kw)}`;
+  const hasCustomQuery = Boolean(queryOptions?.sortBy || queryOptions?.page);
   return {
     kind: 'keyword',
-    targetUrl: searchUrl,
-    fallbackUrl: `${searchUrl}&page=0&sortBy=relevancy`
+    targetUrl: hasCustomQuery ? `${searchUrl}&page=${page}&sortBy=${sortBy}` : searchUrl,
+    fallbackUrl: `${searchUrl}&page=${page}&sortBy=${sortBy}`
   };
 }
 
+const CATEGORY_TERMS = {
+  tech: [
+    'tai nghe', 'ban phim', 'chuot', 'sac', 'cap sac', 'cu sac', 'pin du phong',
+    'loa', 'bluetooth', 'cong nghe', 'usb', 'hub', 'smartwatch', 'dong ho thong minh',
+    'webcam', 'mic', 'micro', 'op lung', 'cuong luc', 'tablet', 'laptop', 'pc',
+    'gaming', 'ssd', 'ram', 'man hinh', 'camera'
+  ],
+  coffee: [
+    'ca phe', 'coffee', 'espresso', 'arabica', 'robusta', 'phin', 'tra', 'tea',
+    'matcha', 'mat ong', 'honey', 'hat dieu', 'hat dinh duong', 'granola',
+    'banh quy', 'do uong', 'thuc uong', 'cacao', 'socola'
+  ],
+  decor: [
+    'nen', 'nen thom', 'tinh dau', 'decor', 'den ngu', 'den ban', 'den led',
+    'gom', 'gom su', 'binh hoa', 'trang tri', 'phong ngu', 'phong khach',
+    'khung anh', 'tranh', 'tham', 'rem', 'goi tua', 'tuong', 'dong ho treo tuong',
+    'cay gia', 'ke go', 'ly su', 'coc su'
+  ],
+  fashion: [
+    'ao', 'quan', 'vay', 'dam', 'giay', 'dep', 'sandal', 'tui', 'tui xach',
+    'balo', 'vi', 'vi da', 'that lung', 'dong ho', 'sneaker', 'thoi trang',
+    'hoodie', 'bomber', 'jacket', 'tat', 'polo', 'kinh', 'kinh mat',
+    'so mi', 'jean', 'kaki', 'short', 'cardigan', 'sweater', 'blazer', 'mu', 'khan'
+  ]
+};
+
+function hasWholeTerm(normText, normTerm) {
+  if (!normText || !normTerm) return false;
+  const escaped = normTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(normText);
+}
+
 export function guessCategory(keyword, productName = '') {
-  const kw = normalizeText(`${keyword || ''} ${productName || ''}`);
-  if (
-    ['ao', 'quan', 'vay', 'giay', 'tui', 'vi', 'dong ho', 'sneaker', 'thoi trang', 'hoodie', 'bomber', 'jacket', 'tat', 'polo', 'kinh', 'dam', 'so mi', 'jean', 'kaki', 'short'].some(
-      (x) => kw.includes(x)
-    )
-  ) {
-    return 'fashion';
+  const normKw = normalizeText(keyword || '');
+  const normName = normalizeText(productName || '');
+  if (!normKw && !normName) return 'fashion';
+
+  const scores = { tech: 0, coffee: 0, decor: 0, fashion: 0 };
+
+  for (const [cat, terms] of Object.entries(CATEGORY_TERMS)) {
+    for (const term of terms) {
+      const specificity = term.includes(' ') ? 2 : 1;
+      if (normKw && hasWholeTerm(normKw, term)) {
+        scores[cat] += 3 * specificity;
+      }
+      if (normName && hasWholeTerm(normName, term)) {
+        scores[cat] += 1 * specificity;
+      }
+    }
   }
-  if (['nen', 'decor', 'den', 'gom', 'trang tri', 'phong ngu'].some((x) => kw.includes(x))) {
-    return 'decor';
+
+  let bestCat = 'fashion';
+  let bestScore = 0;
+  for (const cat of ['tech', 'coffee', 'decor', 'fashion']) {
+    if (scores[cat] > bestScore) {
+      bestScore = scores[cat];
+      bestCat = cat;
+    }
   }
-  if (['ca phe', 'tra', 'mat ong', 'hat', 'coffee', 'tea'].some((x) => kw.includes(x))) {
-    return 'coffee';
-  }
-  if (['tai nghe', 'ban phim', 'chuot', 'sac', 'loa', 'bluetooth', 'cong nghe'].some((x) => kw.includes(x))) {
-    return 'tech';
-  }
-  return 'fashion';
+
+  return bestCat;
 }
 
 export function parseSoldCount(soldVal) {
@@ -2119,48 +2166,104 @@ export function parseZenrowsJsonPayload(payload, kw, maxItems = 40) {
   };
 }
 
-export function allocateProductsFairly(capturedByKw, keywords, totalLimit) {
+export function allocateProductsFairly(capturedByKw, keywords, totalLimit, options = {}) {
   if (!totalLimit || totalLimit <= 0 || !Array.isArray(keywords)) return [];
   const cleanKws = keywords.map((k) => String(k || '').trim()).filter(Boolean);
   const n = cleanKws.length;
   if (n === 0) return [];
 
-  const baseQuota = Math.floor(totalLimit / n);
-  const remainder = totalLimit % n;
-  const cursors = Object.fromEntries(cleanKws.map((kw) => [kw, 0]));
-  const seenIds = new Set();
-  const selected = [];
+  const {
+    existingProducts = [],
+    dedupTitleThreshold = 0.78,
+    maxPerShop = 2
+  } = options || {};
 
-  for (let idx = 0; idx < cleanKws.length; idx++) {
-    if (selected.length >= totalLimit) break;
-    const kw = cleanKws[idx];
-    const targetForKw = baseQuota > 0 ? baseQuota + (idx < remainder ? 1 : 0) : 1;
-    const items = capturedByKw[kw] || [];
-    let picked = 0;
-    while (cursors[kw] < items.length && picked < targetForKw && selected.length < totalLimit) {
-      const candidate = items[cursors[kw]++];
-      const sid = String(candidate?.shopee_id || '');
-      if (sid && seenIds.has(sid)) continue;
-      if (sid) seenIds.add(sid);
-      selected.push(candidate);
-      picked++;
+  // Layer 1: Pre-seed seenIds & acceptedTitleTokens from existing DB products
+  const seenIds = new Set();
+  const acceptedTitleTokens = [];
+  if (Array.isArray(existingProducts)) {
+    for (const p of existingProducts) {
+      if (p?.shopee_id) seenIds.add(String(p.shopee_id).trim());
+      if (p?.id && /^\d+$/.test(String(p.id))) seenIds.add(String(p.id).trim());
+      if (p?.name) {
+        const toks = normalizeTitleTokens(p.name);
+        if (toks.size > 0) acceptedTitleTokens.push(toks);
+      }
     }
   }
 
+  const baseQuota = Math.floor(totalLimit / n);
+  const remainder = totalLimit % n;
+  const quotas = Object.fromEntries(
+    cleanKws.map((kw, idx) => [kw, baseQuota > 0 ? baseQuota + (idx < remainder ? 1 : 0) : 1])
+  );
+  const cursors = Object.fromEntries(cleanKws.map((kw) => [kw, 0]));
+  const pickedCounts = Object.fromEntries(cleanKws.map((kw) => [kw, 0]));
+  const shopCountsByKw = Object.fromEntries(cleanKws.map((kw) => [kw, new Map()]));
+  const selected = [];
+
+  const isDuplicateTitle = (titleTokens) => {
+    if (!dedupTitleThreshold || dedupTitleThreshold <= 0 || dedupTitleThreshold > 1) return false;
+    if (!titleTokens || titleTokens.size === 0) return false;
+    for (const existingToks of acceptedTitleTokens) {
+      if (isNearDuplicateTitle(titleTokens, existingToks, dedupTitleThreshold)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const tryPickForKeyword = (kw) => {
+    const items = capturedByKw[kw] || [];
+    const isDirectProduct = Boolean(parseShopeeProductUrl(kw));
+    const shopCounts = shopCountsByKw[kw];
+
+    while (cursors[kw] < items.length) {
+      const candidate = items[cursors[kw]++];
+      const sid = String(candidate?.shopee_id || '').trim();
+      if (sid && seenIds.has(sid)) continue;
+
+      const titleTokens = normalizeTitleTokens(candidate?.name || '');
+      const shopId = String(candidate?.shop_id || candidate?.shopid || '').trim();
+
+      if (!isDirectProduct) {
+        if (isDuplicateTitle(titleTokens)) continue;
+        if (maxPerShop > 0 && shopId && (shopCounts.get(shopId) || 0) >= maxPerShop) {
+          continue;
+        }
+      }
+
+      if (sid) seenIds.add(sid);
+      if (titleTokens.size > 0) acceptedTitleTokens.push(titleTokens);
+      if (shopId) shopCounts.set(shopId, (shopCounts.get(shopId) || 0) + 1);
+      pickedCounts[kw]++;
+      selected.push(candidate);
+      return true;
+    }
+    return false;
+  };
+
+  // Pass 1: Interleaved round-robin up to each keyword's fair quota (kw1[0], kw2[0], kw3[0], kw1[1]...)
   let addedInRound = true;
   while (selected.length < totalLimit && addedInRound) {
     addedInRound = false;
     for (const kw of cleanKws) {
       if (selected.length >= totalLimit) break;
-      const items = capturedByKw[kw] || [];
-      while (cursors[kw] < items.length) {
-        const candidate = items[cursors[kw]++];
-        const sid = String(candidate?.shopee_id || '');
-        if (sid && seenIds.has(sid)) continue;
-        if (sid) seenIds.add(sid);
-        selected.push(candidate);
+      if (pickedCounts[kw] >= quotas[kw]) continue;
+      if (tryPickForKeyword(kw)) {
         addedInRound = true;
-        break;
+      }
+    }
+  }
+
+  // Pass 2: Redistribute unused quota round-robin among remaining matching candidates
+  addedInRound = true;
+  while (selected.length < totalLimit && addedInRound) {
+    addedInRound = false;
+    for (const kw of cleanKws) {
+      if (selected.length >= totalLimit) break;
+      if (tryPickForKeyword(kw)) {
+        addedInRound = true;
       }
     }
   }
@@ -2441,20 +2544,25 @@ function hasRedactedPdpPriceInJson(root) {
   return Boolean(hasRemoved && noPrice);
 }
 
-export function buildShopeeDirectApiUrl(targetInfo, kw, maxItems = 20) {
+export function buildShopeeDirectApiUrl(targetInfo, kw, maxItems = 20, queryOptions = {}) {
   const apiCap = Math.min(60, Math.max(20, Number(maxItems) || 20));
+  const sortBy = String(queryOptions?.sortBy || '').trim();
+  const newest = Math.max(0, Number(queryOptions?.newest) || 0);
+
   if (targetInfo?.kind === 'product' && targetInfo.shopId && targetInfo.itemId) {
     return `https://shopee.vn/api/v4/pdp/get_pc?item_id=${encodeURIComponent(targetInfo.itemId)}&shop_id=${encodeURIComponent(targetInfo.shopId)}`;
   }
   if (targetInfo?.kind === 'category' && targetInfo.categoryId) {
     const leafCatId = String(targetInfo.categoryId).split('.').filter(Boolean).pop();
     if (leafCatId) {
-      return `https://shopee.vn/api/v4/search/search_items?by=pop&limit=${apiCap}&match_id=${encodeURIComponent(leafCatId)}&newest=0&order=desc&page_type=search`;
+      const catSort = sortBy || 'pop';
+      return `https://shopee.vn/api/v4/search/search_items?by=${encodeURIComponent(catSort)}&limit=${apiCap}&match_id=${encodeURIComponent(leafCatId)}&newest=${newest}&order=desc&page_type=search`;
     }
   }
   const searchTerm = targetInfo?.kind === 'search' ? targetInfo.keywordText : kw;
   if (searchTerm && !/^https?:\/\//i.test(searchTerm)) {
-    return `https://shopee.vn/api/v4/search/search_items?by=relevancy&keyword=${encodeURIComponent(searchTerm)}&limit=${apiCap}&newest=0&order=desc&page_type=search`;
+    const kwSort = sortBy || 'relevancy';
+    return `https://shopee.vn/api/v4/search/search_items?by=${encodeURIComponent(kwSort)}&keyword=${encodeURIComponent(searchTerm)}&limit=${apiCap}&newest=${newest}&order=desc&page_type=search`;
   }
   return '';
 }
@@ -2473,12 +2581,15 @@ export async function fetchViaZenrows(kw, apiKey, maxItems, options = {}) {
     cookieHeader = '',
     onProgress = () => {},
     directApiFirst = true,
-    directApiOnly: directApiOnlyOpt = false
+    directApiOnly: directApiOnlyOpt = false,
+    sortBy = 'relevancy',
+    newest = 0,
+    page = 0
   } = options;
   const directApiOnly = Boolean(directApiOnlyOpt || String(env?.ZENROWS_DIRECT_API_ONLY || '').trim() === '1');
 
   const log = (msg) => onProgress(`${sanitizeErrorText(msg)}\n`);
-  const targetInfo = resolveTargetForInput(kw);
+  const targetInfo = resolveTargetForInput(kw, { sortBy, page });
   const isDirectProduct = targetInfo.kind === 'product';
   const searchKwText = targetInfo.keywordText || kw;
   const coreCookie = cookieHeader ? extractCoreAuthCookieHeader(cookieHeader) : '';
@@ -2651,7 +2762,7 @@ export async function fetchViaZenrows(kw, apiKey, maxItems, options = {}) {
   };
 
   // Attempt 0 (Fast Direct Internal JSON API — tắt js_render=false để nhận JSON thuần 1-2s)
-  const directApiUrl = (directApiFirst || directApiOnly) ? buildShopeeDirectApiUrl(targetInfo, kw, maxItems) : '';
+  const directApiUrl = (directApiFirst || directApiOnly) ? buildShopeeDirectApiUrl(targetInfo, kw, maxItems, { sortBy, newest }) : '';
   if (directApiUrl) {
     const directCookie = coreCookie || cookieHeader;
     const csrfToken = extractCookieValue(cookieHeader, 'csrftoken') || extractCookieValue(directCookie, 'csrftoken');
@@ -3247,10 +3358,19 @@ export async function fetchViaCrawlbase(kw, token, maxItems, options = {}) {
   };
 }
 
+const DIVERSE_QUERY_STRATEGIES = [
+  { sortBy: 'sales', newest: 0, page: 0, label: 'Bán chạy (Trang 1)' },
+  { sortBy: 'pop', newest: 30, page: 1, label: 'Phổ biến (Trang 2)' },
+  { sortBy: 'relevancy', newest: 60, page: 2, label: 'Liên quan (Trang 3)' },
+  { sortBy: 'sales', newest: 30, page: 1, label: 'Bán chạy (Trang 2)' }
+];
+
 export async function scrapeShopeeLive({
   keywords = [],
   totalLimit = 20,
   preferredProvider = null,
+  diversify = false,
+  existingProducts = [],
   env = process.env,
   cookieFilePath = '',
   imgDir = 'public/products/shopee_live',
@@ -3322,11 +3442,14 @@ export async function scrapeShopeeLive({
   for (let i = 0; i < cleanKeywords.length; i++) {
     const kw = cleanKeywords[i];
     const targetInfo = resolveTargetForInput(kw);
+    const strategy = (diversify && targetInfo.kind === 'keyword')
+      ? DIVERSE_QUERY_STRATEGIES[(i + Math.floor(Date.now() / 60000)) % DIVERSE_QUERY_STRATEGIES.length]
+      : { sortBy: 'relevancy', newest: 0, page: 0, label: '' };
     const label = targetInfo.kind === 'product'
       ? `link sản phẩm (${targetInfo.canonicalUrl})`
       : targetInfo.kind === 'category'
         ? `danh mục (${targetInfo.targetUrl})`
-        : `từ khóa: '${kw}'`;
+        : `từ khóa: '${kw}'${strategy.label ? ` [${strategy.label}]` : ''}`;
 
     let kwItems = [];
     let kwBlocked = false;
@@ -3349,7 +3472,10 @@ export async function scrapeShopeeLive({
             env,
             cookieHeader: cookieInfo.normalizedHeader,
             onProgress,
-            directApiOnly: provName === 'zenrows_direct'
+            directApiOnly: provName === 'zenrows_direct',
+            sortBy: strategy.sortBy,
+            newest: strategy.newest,
+            page: strategy.page
           });
         } else if (provName === 'scraperapi') {
           res = await fetchViaScraperApi(kw, provKey, perKwCap, {
@@ -3475,7 +3601,9 @@ export async function scrapeShopeeLive({
     };
   }
 
-  const selectedProducts = allocateProductsFairly(capturedByKw, cleanKeywords, totalLimit);
+  const selectedProducts = allocateProductsFairly(capturedByKw, cleanKeywords, totalLimit, {
+    existingProducts
+  });
 
   if (selectedProducts.length > 0) {
     onProgress(`[*] Đang tải & lưu ${selectedProducts.length} ảnh sản phẩm thật từ Shopee CDN...\n`);
@@ -3579,6 +3707,7 @@ export async function processBridgeShopeePayloads({
   keywords = [],
   totalLimit = 20,
   entries = [],
+  existingProducts = [],
   imgDir = 'public/products/shopee_live',
   fetchImpl = fetch,
   onProgress = () => {}
@@ -3678,7 +3807,9 @@ export async function processBridgeShopeePayloads({
     onProgress(`    ✓ [Bridge] '${kw}': khớp ${matched.length}/${collected.length} sản phẩm đạt chuẩn.\n`);
   }
 
-  const selectedProducts = allocateProductsFairly(capturedByKw, cleanKeywords, totalLimit);
+  const selectedProducts = allocateProductsFairly(capturedByKw, cleanKeywords, totalLimit, {
+    existingProducts
+  });
 
   if (selectedProducts.length > 0) {
     onProgress(`[*] Đang tải & lưu ${selectedProducts.length} ảnh sản phẩm thật từ Shopee CDN...\n`);

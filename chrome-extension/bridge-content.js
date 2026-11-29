@@ -109,7 +109,8 @@
         type: 'START_SCRAPE',
         requestId,
         keywords: Array.isArray(msg.keywords) ? msg.keywords : [],
-        limit: Number(msg.limit) || 20
+        limit: Number(msg.limit) || 20,
+        diversify: Boolean(msg.diversify)
       });
     }
   });

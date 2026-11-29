@@ -86,8 +86,9 @@ export default function AdminDashboard({
   const [apiTestStatus, setApiTestStatus] = useState(null); // null | 'testing' | { ok, message }
 
   // Shopee Scraper state
-  const [shopeeKeywords, setShopeeKeywords] = useState('áo khoác');
+  const [shopeeKeywords, setShopeeKeywords] = useState('nến thơm, tai nghe bluetooth, cà phê rang xay, áo sơ mi linen');
   const [shopeeLimit, setShopeeLimit] = useState(20);
+  const [shopeeDiversify, setShopeeDiversify] = useState(true);
   const [shopeeLoading, setShopeeLoading] = useState(false);
   const [shopeeProgress, setShopeeProgress] = useState('');
   const [shopeeResults, setShopeeResults] = useState([]);
@@ -1187,7 +1188,7 @@ export default function AdminDashboard({
         return;
       }
 
-      const job = await ApiClient.shopee.scrape(keywords, shopeeLimit);
+      const job = await ApiClient.shopee.scrape(keywords, shopeeLimit, '', shopeeDiversify);
       const activeSessionId = job?.sessionId;
       if (!activeSessionId) {
         throw new Error('Máy chủ không khởi tạo được mã phiên cào hợp lệ.');
@@ -1322,7 +1323,8 @@ export default function AdminDashboard({
               type: 'START_BRIDGE_SCRAPE',
               requestId,
               keywords,
-              limit: shopeeLimit
+              limit: shopeeLimit,
+              diversify: shopeeDiversify
             },
             window.location.origin
           );
@@ -1348,6 +1350,7 @@ export default function AdminDashboard({
       const sessionData = await ApiClient.shopee.submitBridge({
         keywords,
         limit: shopeeLimit,
+        diversify: shopeeDiversify,
         entries
       });
 
@@ -3609,9 +3612,44 @@ export default function AdminDashboard({
                 onChange={(e) => setShopeeKeywords(e.target.value)}
                 rows={3}
                 className="w-full border border-stone-300 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 resize-none transition-all"
-                placeholder="Ví dụ: quần nữ, áo thun nam, nến thơm hoặc link https://shopee.vn/product/123456/7890123..."
+                placeholder="Ví dụ: nến thơm, tai nghe bluetooth, cà phê rang xay, áo sơ mi linen hoặc link https://shopee.vn/product/123456/7890123..."
                 disabled={shopeeLoading}
               />
+
+              {/* Quick-pick multi-industry keyword chips & diversify mode */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-stone-500 mr-1">Gợi ý nhanh:</span>
+                  {[
+                    { label: 'Bộ 4 ngành hàng', value: 'nến thơm, tai nghe bluetooth, cà phê rang xay, áo sơ mi linen' },
+                    { label: 'Nến thơm & Decor', value: 'nến thơm tinh dầu, đèn ngủ decor, bình gốm' },
+                    { label: 'Phụ kiện Tech', value: 'tai nghe bluetooth, bàn phím cơ, chuột không dây' },
+                    { label: 'Cà phê & Trà', value: 'cà phê rang xay, trà hoa, mật ong nguyên chất' },
+                    { label: 'Thời trang Linen', value: 'áo sơ mi linen, túi tote canvas, ví da bò' }
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      disabled={shopeeLoading}
+                      onClick={() => setShopeeKeywords(preset.value)}
+                      className="text-[11px] px-2.5 py-1 rounded-full bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 font-medium transition-colors disabled:opacity-50"
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-stone-700 bg-stone-50 border border-stone-200 rounded-xl px-3 py-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={shopeeDiversify}
+                    onChange={(e) => setShopeeDiversify(e.target.checked)}
+                    disabled={shopeeLoading}
+                    className="rounded text-orange-600 focus:ring-orange-500"
+                  />
+                  <span className="font-semibold">Cào đa dạng (luân phiên trang/sort &amp; chống trùng mẫu)</span>
+                </label>
+              </div>
               
               <div className="flex flex-wrap items-center gap-3 mt-4">
                 <button
@@ -3885,11 +3923,27 @@ export default function AdminDashboard({
                           )}
                         </div>
 
-                        {/* Category badge */}
-                        <div className="absolute top-3 right-3">
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-black/50 text-white backdrop-blur-sm">
-                            {product.category || 'shopee'}
-                          </span>
+                        {/* Category quick-adjust dropdown */}
+                        <div
+                          className="absolute top-3 right-3 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <select
+                            aria-label="Danh mục sản phẩm"
+                            value={product.category || 'fashion'}
+                            onChange={(e) => {
+                              const nextCat = e.target.value;
+                              setShopeeResults((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, category: nextCat } : item))
+                              );
+                            }}
+                            className="text-[10px] font-bold uppercase px-2 py-1 rounded-md bg-black/70 hover:bg-black/85 text-white backdrop-blur-sm border border-white/20 focus:outline-none focus:ring-1 focus:ring-orange-400 cursor-pointer"
+                          >
+                            <option value="fashion" className="text-stone-900 bg-white">Fashion</option>
+                            <option value="tech" className="text-stone-900 bg-white">Tech</option>
+                            <option value="decor" className="text-stone-900 bg-white">Decor</option>
+                            <option value="coffee" className="text-stone-900 bg-white">Coffee</option>
+                          </select>
                         </div>
 
                         {/* Discount badge */}

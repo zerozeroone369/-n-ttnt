@@ -8,6 +8,16 @@ const STOP_WORDS = new Set([
   'hang', 'san', 'pham', 'gia', 're', 'dep', 'cao', 'cap'
 ]);
 
+const MARKETING_NOISE_WORDS = new Set([
+  'freeship', 'free', 'ship', 'chinh', 'hang', 'gia', 're', 'sieu', 'hot',
+  'trend', 'moi', 'new', '2024', '2025', '2026', '2027', 'fullbox', 'full',
+  'box', 'voucher', 'giam', 'sale', 'flash', 'deal', 'cap', 'cao', 'dep',
+  'chuan', 'loai', 'hcm', 'hn', 'ha', 'noi', 'tphcm', 'sg', 'order', 'san',
+  'co', 'qua', 'tang', 'kem', 'uy', 'tin', 'chat', 'luong', 'bao', 'hanh',
+  'doi', 'tra', 'nhap', 'khau', 'noi', 'dia', 'trung', 'quoc', 'han', 'nhat',
+  'ban', 'chay', 'top', '1', 'xtra', 'mall', 'shop'
+]);
+
 export function normalizeText(str) {
   if (!str) return '';
   return String(str)
@@ -17,6 +27,49 @@ export function normalizeText(str) {
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+export function normalizeTitleTokens(title) {
+  const cleaned = normalizeText(
+    String(title || '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/【[^】]*】/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+  );
+  if (!cleaned) return new Set();
+  const tokens = cleaned
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !MARKETING_NOISE_WORDS.has(w) && (w.length >= 2 || /^\d+$/.test(w)));
+  return new Set(tokens);
+}
+
+export function computeTitleSimilarity(tokensOrTitleA, tokensOrTitleB) {
+  const setA = tokensOrTitleA instanceof Set ? tokensOrTitleA : normalizeTitleTokens(tokensOrTitleA);
+  const setB = tokensOrTitleB instanceof Set ? tokensOrTitleB : normalizeTitleTokens(tokensOrTitleB);
+  if (setA.size === 0 || setB.size === 0) return 0;
+
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+export function isNearDuplicateTitle(titleA, titleB, threshold = 0.78) {
+  const setA = titleA instanceof Set ? titleA : normalizeTitleTokens(titleA);
+  const setB = titleB instanceof Set ? titleB : normalizeTitleTokens(titleB);
+  if (setA.size < 3 || setB.size < 3) {
+    // Only consider exact normalized match for very short titles
+    if (setA.size > 0 && setA.size === setB.size) {
+      for (const t of setA) {
+        if (!setB.has(t)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  return computeTitleSimilarity(setA, setB) >= threshold;
 }
 
 function tokenizeNormalized(normStr) {
@@ -262,16 +315,38 @@ export function scoreProductMatch(item, rawKeyword) {
 }
 
 /**
- * Strictly filter items by keywords with balanced quota allocation across all keywords.
+ * Strictly filter items by keywords with 3-layer deduplication (ID + DB exclusion, near-duplicate title, maxPerShop)
+ * and interleaved round-robin quota allocation across all keywords.
  * NEVER injects unrelated non-matching items when matches are fewer than `limit`.
  */
-export function filterShopeeCatalog(allItems, keywords, limit = 20) {
+export function filterShopeeCatalog(allItems, keywords, limit = 20, options = {}) {
   if (!Array.isArray(allItems) || allItems.length === 0) return [];
   const cap = Math.max(1, Number(limit) || 20);
+
+  const {
+    existingProducts = [],
+    existingShopeeIds = null,
+    dedupTitleThreshold = 0.78,
+    maxPerShop = 2
+  } = options || {};
 
   const cleanKeywords = Array.isArray(keywords)
     ? keywords.map(k => String(k).trim()).filter(Boolean)
     : [];
+
+  // Layer 1a: Pre-index existing DB shopee_ids & titles to avoid wasting limit on already-imported items
+  const dbIds = new Set(existingShopeeIds || []);
+  const dbTitleTokens = [];
+  if (Array.isArray(existingProducts)) {
+    for (const p of existingProducts) {
+      if (p?.shopee_id) dbIds.add(String(p.shopee_id).trim());
+      if (p?.id && /^\d+$/.test(String(p.id))) dbIds.add(String(p.id).trim());
+      if (p?.name) {
+        const toks = normalizeTitleTokens(p.name);
+        if (toks.size > 0) dbTitleTokens.push(toks);
+      }
+    }
+  }
 
   if (cleanKeywords.length === 0) {
     return allItems.slice(0, cap);
@@ -282,6 +357,8 @@ export function filterShopeeCatalog(allItems, keywords, limit = 20) {
 
   // Build scored candidate lists per keyword (preserve relative order per score tier)
   const candidatesPerKw = cleanKeywords.map((rawKw) => {
+    const isDirectProduct = Boolean(parseShopeeProductUrl(rawKw));
+    const isCategory = Boolean(parseShopeeCategoryUrl(rawKw));
     const scored = [];
     allItems.forEach((item, idx) => {
       const score = scoreProductMatch(item, rawKw);
@@ -289,57 +366,101 @@ export function filterShopeeCatalog(allItems, keywords, limit = 20) {
         scored.push({
           item,
           id: getItemId(item, idx),
+          shopId: String(item?.shop_id || item?.shopid || '').trim(),
+          titleTokens: normalizeTitleTokens(item?.name || ''),
           score,
           idx
         });
       }
     });
     scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
-    return { rawKw, scored, cursor: 0 };
+    return {
+      rawKw,
+      isDirectProduct,
+      isCategory,
+      scored,
+      cursor: 0,
+      picked: 0,
+      shopCounts: new Map()
+    };
   });
 
   const selected = [];
-  const seenIds = new Set();
+  const seenIds = new Set(dbIds);
+  const acceptedTitleTokens = [...dbTitleTokens];
 
-  // Pass 1: Guaranteed fair quota slice for every keyword
-  const n = candidatesPerKw.length;
-  const baseQuota = Math.floor(cap / n);
-  const remainder = cap % n;
+  const isDuplicateTitle = (titleTokens) => {
+    if (!dedupTitleThreshold || dedupTitleThreshold <= 0 || dedupTitleThreshold > 1) return false;
+    if (!titleTokens || titleTokens.size === 0) return false;
+    for (const existingToks of acceptedTitleTokens) {
+      if (isNearDuplicateTitle(titleTokens, existingToks, dedupTitleThreshold)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
-  for (let i = 0; i < n; i++) {
-    if (selected.length >= cap) break;
-    const targetForKw = baseQuota > 0 ? baseQuota + (i < remainder ? 1 : 0) : 1;
-    const bucket = candidatesPerKw[i];
-    let pickedForKw = 0;
-
-    while (bucket.cursor < bucket.scored.length && pickedForKw < targetForKw && selected.length < cap) {
+  const tryPickNextFromBucket = (bucket) => {
+    while (bucket.cursor < bucket.scored.length) {
       const cand = bucket.scored[bucket.cursor++];
+      // Layer 1: ID deduplication (within batch + DB)
       if (seenIds.has(cand.id)) continue;
+
+      // Skip near-duplicate & shop-cap checks for explicit single product URLs
+      if (!bucket.isDirectProduct) {
+        // Layer 2: Near-duplicate title deduplication
+        if (isDuplicateTitle(cand.titleTokens)) continue;
+
+        // Layer 3: Max products per shop within same keyword
+        const effectiveShopCap = bucket.isCategory
+          ? (maxPerShop > 0 ? Math.max(maxPerShop, 3) : 0)
+          : maxPerShop;
+        if (effectiveShopCap > 0 && cand.shopId) {
+          const shopCount = bucket.shopCounts.get(cand.shopId) || 0;
+          if (shopCount >= effectiveShopCap) continue;
+        }
+      }
+
       seenIds.add(cand.id);
+      if (cand.titleTokens.size > 0) acceptedTitleTokens.push(cand.titleTokens);
+      if (cand.shopId) {
+        bucket.shopCounts.set(cand.shopId, (bucket.shopCounts.get(cand.shopId) || 0) + 1);
+      }
+      bucket.picked++;
       selected.push({
         ...cand.item,
         keyword: cand.item.keyword || bucket.rawKw
       });
-      pickedForKw++;
+      return true;
+    }
+    return false;
+  };
+
+  // Pass 1: Interleaved Round-Robin up to each keyword's fair quota (kw1[0], kw2[0], kw3[0], kw1[1]...)
+  const n = candidatesPerKw.length;
+  const baseQuota = Math.floor(cap / n);
+  const remainder = cap % n;
+  const quotas = candidatesPerKw.map((_, i) => (baseQuota > 0 ? baseQuota + (i < remainder ? 1 : 0) : 1));
+
+  let addedInRound = true;
+  while (selected.length < cap && addedInRound) {
+    addedInRound = false;
+    for (let i = 0; i < n && selected.length < cap; i++) {
+      const bucket = candidatesPerKw[i];
+      if (bucket.picked >= quotas[i]) continue;
+      if (tryPickNextFromBucket(bucket)) {
+        addedInRound = true;
+      }
     }
   }
 
   // Pass 2: Redistribute unused quota round-robin strictly among MATCHING candidates only
-  let addedInPass = true;
-  while (selected.length < cap && addedInPass) {
-    addedInPass = false;
+  addedInRound = true;
+  while (selected.length < cap && addedInRound) {
+    addedInRound = false;
     for (let i = 0; i < n && selected.length < cap; i++) {
-      const bucket = candidatesPerKw[i];
-      while (bucket.cursor < bucket.scored.length) {
-        const cand = bucket.scored[bucket.cursor++];
-        if (seenIds.has(cand.id)) continue;
-        seenIds.add(cand.id);
-        selected.push({
-          ...cand.item,
-          keyword: cand.item.keyword || bucket.rawKw
-        });
-        addedInPass = true;
-        break;
+      if (tryPickNextFromBucket(candidatesPerKw[i])) {
+        addedInRound = true;
       }
     }
   }

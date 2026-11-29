@@ -1344,9 +1344,11 @@ function applyScraperResultPayload(sessionId, kwList, numLimit, rawContent) {
   }
 
   const rawProducts = Array.isArray(rawContent.products) ? rawContent.products : [];
-  // Áp dụng bộ lọc chuẩn xác trên dữ liệu vừa cào (NGOÀI điều kiện kiểm tra rỗng)
+  // Áp dụng bộ lọc 3 lớp chuẩn xác trên dữ liệu vừa cào & loại trừ sản phẩm đã có trong DB
   const filteredResults = rawProducts.length > 0
-    ? filterShopeeCatalog(rawProducts, kwList, numLimit)
+    ? filterShopeeCatalog(rawProducts, kwList, numLimit, {
+        existingProducts: db.get('products') || []
+      })
     : [];
 
   if (filteredResults.length === 0) {
@@ -1385,7 +1387,7 @@ app.post('/api/shopee/scrape', requireRole('admin'), (req, res) => {
     });
   }
 
-  const { keywords, limit, provider } = req.body || {};
+  const { keywords, limit, provider, diversify = true } = req.body || {};
   const kwList = Array.isArray(keywords)
     ? keywords.map(k => String(k).trim()).filter(Boolean)
     : [];
@@ -1542,6 +1544,8 @@ app.post('/api/shopee/scrape', requireRole('admin'), (req, res) => {
           keywords: kwList,
           totalLimit: numLimit,
           preferredProvider: preferredScrapeProv || null,
+          diversify: Boolean(diversify),
+          existingProducts: db.get('products') || [],
           env: {
             ...process.env,
             ...scraperCfg.envVars,
@@ -1867,6 +1871,7 @@ app.post('/api/shopee/bridge-submit', requireRole('admin'), async (req, res) => 
       keywords: kwList,
       totalLimit: numLimit,
       entries: safeEntries,
+      existingProducts: db.get('products') || [],
       imgDir: join(PROJECT_ROOT, 'public', 'products', 'shopee_live'),
       onProgress: (line) => {
         progressLog = (progressLog + String(line || '')).slice(-16000);
