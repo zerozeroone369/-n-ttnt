@@ -465,7 +465,7 @@ app.delete('/api/products/:id', requireRole(['admin']), async (req, res) => {
 });
 
 // Add Review to Product
-app.post('/api/products/:id/reviews', (req, res) => {
+app.post('/api/products/:id/reviews', async (req, res) => {
   const { id } = req.params;
   const { rating, comment, author } = req.body;
 
@@ -514,6 +514,7 @@ app.post('/api/products/:id/reviews', (req, res) => {
     return res.status(404).json({ error: 'Không tìm thấy sản phẩm.' });
   }
 
+  await db.flushRemote();
   res.status(201).json({ review: newReview, product: updatedProduct });
 });
 
@@ -557,7 +558,7 @@ app.post('/api/orders/track', (req, res) => {
 });
 
 // Create new order - SERVER TỰ TÍNH TOÁN TOÀN BỘ GIÁ TIỀN & PHÍ VẬN CHUYỂN
-app.post('/api/orders', (req, res) => {
+app.post('/api/orders', async (req, res) => {
   const orderData = req.body;
 
   if (!Array.isArray(orderData.items) || orderData.items.length === 0) {
@@ -695,11 +696,12 @@ app.post('/api/orders', (req, res) => {
     `Tạo đơn hàng ${savedOrder.id} - Tổng tiền server tính: ${new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(savedOrder.total)}`
   );
 
+  await db.flushRemote();
   res.status(201).json(savedOrder);
 });
 
 // Update Order Status (Staff & Admin only) - Kiểm soát chặt chuyển trạng thái & Hoàn tồn kho khi hủy
-app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) => {
+app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), async (req, res) => {
   const { id } = req.params;
   const { status, trackingCode, trackingCarrier, note } = req.body;
 
@@ -725,12 +727,19 @@ app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) =>
     return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
   }
 
-  if (currentOrder.orderStatus === status) {
-    return res.json(currentOrder); // Giữ nguyên nếu không đổi
+  const isSameStatus = currentOrder.orderStatus === status;
+  const hasTrackingOrNoteUpdate = trackingCode !== undefined || trackingCarrier !== undefined || Boolean(note);
+
+  if (isSameStatus && !hasTrackingOrNoteUpdate) {
+    return res.json(currentOrder); // Giữ nguyên nếu không có bất kỳ thay đổi nào
+  }
+
+  if (isSameStatus && (currentOrder.orderStatus === 'delivered' || currentOrder.orderStatus === 'cancelled')) {
+    return res.status(400).json({ error: 'Không thể cập nhật vận đơn cho đơn hàng đã kết thúc.' });
   }
 
   const validNextStates = ALLOWED_TRANSITIONS[currentOrder.orderStatus] || [];
-  if (!validNextStates.includes(status)) {
+  if (!isSameStatus && !validNextStates.includes(status)) {
     return res.status(400).json({
       error: `Chuyển trạng thái từ "${statusLabels[currentOrder.orderStatus] || currentOrder.orderStatus}" sang "${statusLabels[status] || status}" không hợp lệ.`
     });
@@ -745,13 +754,16 @@ app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) =>
       status,
       time: new Date().toISOString(),
       handler: `${staffRole}: ${staffName}`,
-      note: note || `Chuyển trạng thái sang: ${statusLabels[status] || status}`
+      note: note || (isSameStatus
+        ? `Cập nhật vận đơn (${trackingCarrier || order.trackingCarrier || 'Vận chuyển'}${trackingCode ? ` · ${trackingCode}` : ''})`
+        : `Chuyển trạng thái sang: ${statusLabels[status] || status}`)
     };
 
     return {
       ...order,
       orderStatus: status,
       handledBy: `${staffRole}: ${staffName}`,
+      paymentStatus: status === 'delivered' ? 'paid' : order.paymentStatus,
       trackingCode: trackingCode !== undefined ? trackingCode : order.trackingCode,
       trackingCarrier: trackingCarrier !== undefined ? trackingCarrier : order.trackingCarrier,
       timeline: [...currentTimeline, timelineEntry]
@@ -759,7 +771,7 @@ app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) =>
   });
 
   // NẾU ĐƠN BỊ HỦY -> HOÀN TRẢ TỒN KHO CHO SẢN PHẨM
-  if (status === 'cancelled' && Array.isArray(currentOrder.items)) {
+  if (status === 'cancelled' && !isSameStatus && Array.isArray(currentOrder.items)) {
     currentOrder.items.forEach(item => {
       const pid = item.productId || item.id;
       db.update('products', p => p.id === pid, prod => ({
@@ -776,9 +788,12 @@ app.put('/api/orders/:id/status', requireRole(['admin', 'staff']), (req, res) =>
     req.user.role,
     'ORDER_STATUS_UPDATE',
     id,
-    `[${staffRole}] ${staffName} đã cập nhật trạng thái đơn ${id} thành "${statusLabels[status] || status}".`
+    isSameStatus
+      ? `[${staffRole}] ${staffName} đã cập nhật vận đơn cho đơn ${id}.`
+      : `[${staffRole}] ${staffName} đã cập nhật trạng thái đơn ${id} thành "${statusLabels[status] || status}".`
   );
 
+  await db.flushRemote();
   res.json(updatedOrder);
 });
 
@@ -888,25 +903,28 @@ app.get('/api/coupons', (req, res) => {
   res.json(db.get('coupons'));
 });
 
-app.post('/api/coupons', requireRole(['admin']), (req, res) => {
+app.post('/api/coupons', requireRole(['admin']), async (req, res) => {
   const newCoupon = db.insert('coupons', req.body);
   db.logAudit(req.user.id, req.user.name, req.user.role, 'COUPON_CREATE', newCoupon.code, `Tạo mã giảm giá mới: ${newCoupon.code}`);
+  await db.flushRemote();
   res.status(201).json(newCoupon);
 });
 
-app.put('/api/coupons/:id/toggle', requireRole(['admin']), (req, res) => {
+app.put('/api/coupons/:id/toggle', requireRole(['admin']), async (req, res) => {
   const { id } = req.params;
   const updated = db.update('coupons', c => c.id === id, c => ({ ...c, isActive: !c.isActive }));
   if (!updated) return res.status(404).json({ error: 'Không tìm thấy voucher.' });
   db.logAudit(req.user.id, req.user.name, req.user.role, 'COUPON_TOGGLE', id, `Thay đổi trạng thái mã ${updated.code} thành ${updated.isActive ? 'Bật' : 'Tắt'}`);
+  await db.flushRemote();
   res.json(updated);
 });
 
-app.delete('/api/coupons/:id', requireRole(['admin']), (req, res) => {
+app.delete('/api/coupons/:id', requireRole(['admin']), async (req, res) => {
   const { id } = req.params;
   const target = db.findOne('coupons', c => c.id === id);
   db.delete('coupons', c => c.id === id);
   db.logAudit(req.user.id, req.user.name, req.user.role, 'COUPON_DELETE', id, `Xóa mã giảm giá: ${target?.code || id}`);
+  await db.flushRemote();
   res.json({ message: 'Đã xóa mã giảm giá.' });
 });
 

@@ -169,12 +169,17 @@ export default function App() {
       if (!active) return;
 
       const hasServerToken = Boolean(ApiClient.auth.getToken());
-      const [productsResult, ordersResult] = await Promise.allSettled([
+      const [productsResult, ordersResult, couponsResult] = await Promise.allSettled([
         ApiClient.products.getAll(),
-        (currentUser && hasServerToken) ? ApiClient.orders.getAll() : Promise.resolve([])
+        (currentUser && hasServerToken) ? ApiClient.orders.getAll() : Promise.resolve([]),
+        ApiClient.coupons.getAll()
       ]);
 
       if (!active) return;
+
+      if (couponsResult.status === 'fulfilled' && Array.isArray(couponsResult.value)) {
+        StorageService.saveCoupons(couponsResult.value);
+      }
 
       if (productsResult.status === 'fulfilled' && Array.isArray(productsResult.value)) {
         lastSyncAtRef.current = Date.now();
@@ -356,21 +361,42 @@ export default function App() {
     );
   };
 
-  const handleBuyNow = (product, quantity = 1, variant = null) => {
-    // Cập nhật giỏ hàng tức thời và đồng bộ Storage trước khi mở Checkout
+  const handleBuyNow = (product, quantity = 1, variant = 'Mặc định') => {
+    const stock = Number(product?.stock || 0);
+    if (stock <= 0) {
+      showToast('Sản phẩm hiện đã hết hàng, không thể mua ngay.');
+      return;
+    }
+    const normalizedVariant = variant || 'Mặc định';
+    const requestedQty = Math.max(1, Number(quantity) || 1);
+
+    // Cập nhật giỏ hàng tức thời (chuẩn hóa item shape & giới hạn theo tồn kho) trước khi mở Checkout
     setCart((prev) => {
       const existingIndex = prev.findIndex(
-        (item) => item.id === product.id && item.variant === variant
+        (item) => item.id === product.id && item.variant === normalizedVariant
       );
+      const currentQty = existingIndex > -1 ? prev[existingIndex].quantity : 0;
+      const available = stock - currentQty;
+      const qtyToAdd = Math.max(0, Math.min(requestedQty, available));
       let updated;
       if (existingIndex > -1) {
         updated = [...prev];
         updated[existingIndex] = {
           ...updated[existingIndex],
-          quantity: updated[existingIndex].quantity + quantity
+          quantity: currentQty + qtyToAdd
         };
       } else {
-        updated = [...prev, { ...product, quantity, variant }];
+        updated = [
+          ...prev,
+          {
+            id: product.id,
+            name: product.name,
+            price: product.price,
+            image: product.images?.[0],
+            variant: normalizedVariant,
+            quantity: Math.min(requestedQty, stock)
+          }
+        ];
       }
       StorageService.saveCart(updated);
       return updated;

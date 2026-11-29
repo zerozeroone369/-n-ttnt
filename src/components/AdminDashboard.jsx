@@ -466,6 +466,17 @@ export default function AdminDashboard({
       })();
     }
 
+    if (activeTab === 'coupons' && !isOfflineDemo) {
+      ApiClient.coupons.getAll()
+        .then(data => {
+          if (isMountedRef.current && Array.isArray(data)) {
+            setCoupons(data);
+            StorageService.saveCoupons(data);
+          }
+        })
+        .catch(err => console.warn('Fetch coupons error:', err));
+    }
+
     if (activeTab === 'auditLogs' && !isStaff) {
       ApiClient.auditLogs.getAll()
         .then(data => { if (isMountedRef.current) setAuditLogs(data); })
