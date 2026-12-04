@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Search, Store, ShieldCheck, Sparkles, UserCheck, Heart, User, LogOut, Smartphone } from 'lucide-react';
+import { ShoppingBag, Search, Store, ShieldCheck, Sparkles, UserCheck, Heart, User, LogOut, Smartphone, Package } from 'lucide-react';
 import { formatCurrency } from '../services/aiChatEngine.js';
 
 function isRunningStandalonePwa() {
@@ -196,6 +196,24 @@ export default function Header({
               </button>
             )}
 
+            {currentUser?.role === 'customer' && !isAdminView && (
+              <button
+                type="button"
+                onClick={onOpenOrders}
+                className="hidden md:flex relative items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors"
+                aria-label={`Đơn hàng của tôi${ordersCount ? ` (${ordersCount})` : ''}`}
+                title="Xem trạng thái và lịch sử đơn hàng"
+              >
+                <Package className="w-4 h-4" />
+                <span>Đơn hàng</span>
+                {ordersCount > 0 && (
+                  <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] flex items-center justify-center">
+                    {ordersCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {/* Admin / Staff Portal Toggle (Desktop/Tablet) */}
             {canAccessPortal && (
               <button
@@ -267,6 +285,24 @@ export default function Header({
               >
                 <Smartphone className="w-3.5 h-3.5 text-amber-700" />
                 <span>Cài App</span>
+              </button>
+            )}
+
+            {currentUser?.role === 'customer' && !isAdminView && (
+              <button
+                type="button"
+                onClick={onOpenOrders}
+                className="md:hidden relative shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-[11px] font-bold text-amber-950 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors"
+                aria-label={`Đơn hàng của tôi${ordersCount ? ` (${ordersCount})` : ''}`}
+                title="Xem trạng thái và lịch sử đơn hàng"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Đơn hàng</span>
+                {ordersCount > 0 && (
+                  <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] flex items-center justify-center">
+                    {ordersCount}
+                  </span>
+                )}
               </button>
             )}
 

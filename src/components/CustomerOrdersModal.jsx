@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Package, Truck, MessageSquare, ShoppingBag, Search, AlertTriangle, XCircle, Ban } from 'lucide-react';
+import { X, Package, Truck, MessageSquare, ShoppingBag, Search, AlertTriangle, XCircle, Ban, RefreshCw } from 'lucide-react';
 import { formatCurrency } from '../services/aiChatEngine';
 import { getOrdersForUser } from '../services/aiChatEngine';
 import { resolveMediaUrl } from '../services/api';
@@ -10,6 +10,7 @@ export default function CustomerOrdersModal({
   orders,
   onOpenChatWithOrder,
   onCancelOrder,
+  onRefreshOrders,
   currentUser
 }) {
   const visibleOrders = getOrdersForUser(orders, currentUser);
@@ -22,6 +23,7 @@ export default function CustomerOrdersModal({
   const [cancelReason, setCancelReason] = useState('Tôi đổi ý, không muốn mua nữa');
   const [customCancelNote, setCustomCancelNote] = useState('');
   const [isCanceling, setIsCanceling] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Filter orders by search & status
   const filteredOrders = visibleOrders.filter(order => {
@@ -63,6 +65,16 @@ export default function CustomerOrdersModal({
     }
   };
 
+  const handleRefreshOrders = async () => {
+    if (!onRefreshOrders) return;
+    setIsRefreshing(true);
+    try {
+      await onRefreshOrders();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   const steps = [
     { key: 'placed', label: 'Đặt hàng thành công', desc: 'Đơn đã lưu hệ thống' },
     { key: 'confirmed', label: 'Shop xác nhận', desc: 'Kiểm tra tồn kho' },
@@ -101,12 +113,27 @@ export default function CustomerOrdersModal({
               <p className="text-xs text-stone-500">Theo dõi hành trình, kiểm tra vận đơn và quản lý đơn hàng</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-full bg-stone-200 hover:bg-stone-300 text-stone-600 flex items-center justify-center transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {currentUser?.role === 'customer' && onRefreshOrders && (
+              <button
+                type="button"
+                onClick={handleRefreshOrders}
+                disabled={isRefreshing}
+                className="px-2.5 py-2 rounded-xl bg-white hover:bg-stone-100 border border-stone-200 text-stone-700 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+                title="Lấy trạng thái đơn hàng mới nhất"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span>{isRefreshing ? 'Đang tải' : 'Làm mới'}</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              aria-label="Đóng danh sách đơn hàng"
+              className="w-8 h-8 rounded-full bg-stone-200 hover:bg-stone-300 text-stone-600 flex items-center justify-center transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Content Body */}

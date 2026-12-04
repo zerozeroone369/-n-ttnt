@@ -547,8 +547,11 @@ app.get('/api/orders', (req, res) => {
   }
 
   if (req.user && req.user.role === 'customer') {
-    // Phân quyền bảo mật: Chỉ lấy đúng các đơn gắn customerId của người dùng đã xác thực
-    const customerOrders = db.find('orders', o => o.customerId === req.user.id);
+    const customerEmail = String(req.user.email || '').trim().toLowerCase();
+    const customerOrders = db.find('orders', order =>
+      order.customerId === req.user.id ||
+      (customerEmail && String(order.customer?.email || '').trim().toLowerCase() === customerEmail)
+    );
     return res.json(customerOrders);
   }
 

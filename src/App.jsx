@@ -460,6 +460,31 @@ export default function App() {
     showToast('Đã đăng xuất tài khoản.');
   };
 
+  const refreshCustomerOrders = async () => {
+    if (currentUser?.role !== 'customer' || currentUser.isOfflineDemo || !ApiClient.auth.getToken()) return;
+
+    try {
+      const latestOrders = await ApiClient.orders.getAll();
+      setOrders(getOrdersForUser(latestOrders, currentUser));
+    } catch (err) {
+      if (err.status === 401) {
+        ApiClient.auth.clearLocalSession();
+        setCurrentUser(null);
+        setOrders([]);
+        setIsCustomerOrdersOpen(false);
+        showToast('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để xem đơn hàng.');
+        return;
+      }
+      console.warn('Customer order refresh error:', err);
+      showToast('Không tải được trạng thái mới nhất; đang hiển thị dữ liệu đã có.');
+    }
+  };
+
+  const handleOpenCustomerOrders = async () => {
+    setIsCustomerOrdersOpen(true);
+    await refreshCustomerOrders();
+  };
+
   const handleOpenChatWithOrder = (orderId) => {
     setChatInitialQuery(`Kiểm tra tiến độ đơn hàng ${orderId}`);
     setIsChatOpen(true);
@@ -529,7 +554,7 @@ export default function App() {
         wishlistCount={wishlistIds.length}
         onOpenWishlist={() => setIsWishlistOpen(true)}
         ordersCount={orders.length}
-        onOpenOrders={() => setIsCustomerOrdersOpen(true)}
+        onOpenOrders={handleOpenCustomerOrders}
         onOpenDownload={() => setIsAppDownloadOpen(true)}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
@@ -764,6 +789,7 @@ export default function App() {
         currentUser={currentUser}
         onOpenChatWithOrder={handleOpenChatWithOrder}
         onCancelOrder={handleCancelOrder}
+        onRefreshOrders={refreshCustomerOrders}
       />
 
       {/* Checkout Modal */}
